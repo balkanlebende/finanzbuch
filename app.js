@@ -280,6 +280,7 @@ async function googleStart() {
     ladeBild('Lade deine Daten aus Google Drive …');
     S.daten = migrieren(await DriveSpeicher.laden());
     localStorage.setItem('finanzbuch-modus', 'drive');
+    await datenBereit();
     zeichnen();
   } catch (e) { startBild('Anmeldung nicht geklappt: ' + e.message); }
 }
@@ -287,6 +288,7 @@ async function demoStart() {
   S.speicher = DemoSpeicher;
   S.daten = migrieren(await DemoSpeicher.laden());
   await DemoSpeicher.speichern(S.daten);
+  await datenBereit();
   zeichnen();
 }
 function ladeBild(text) {
@@ -296,7 +298,38 @@ function migrieren(d) {
   const std = standardDaten();
   d.einstellungen = { ...std.einstellungen, ...(d.einstellungen || {}) };
   d.eintraege = d.eintraege || [];
+  d.serien = d.serien || [];
   return d;
+}
+
+/* ================= Wiederkehrende Buchungen ================= */
+const INTERVALLE = { 1: 'monatlich', 3: 'vierteljährlich', 12: 'jährlich' };
+// Datum n Monate nach dem Start, gleicher Tag (am Monatsende gekürzt, z. B. 31. -> 30.)
+function datumPlusMonate(start, n) {
+  const [j, m, t] = start.split('-').map(Number);
+  const d = new Date(j, m - 1 + n, 1);
+  const letzter = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(Math.min(t, letzter))}`;
+}
+// Trägt alle fälligen Beträge bis Ende des aktuellen Monats automatisch ein
+function serienAusfuehren() {
+  const grenze = monatsKey(jetzt.getFullYear(), jetzt.getMonth()) + '-31';
+  let neu = 0;
+  for (const se of S.daten.serien) {
+    for (let i = 0; i < 600; i++) {
+      const datum = datumPlusMonate(se.start, i * se.intervall);
+      if (datum > grenze || (se.ende && datum > se.ende)) break;
+      if ((se.ausgelassen || []).includes(datum)) continue;
+      if (S.daten.eintraege.some(e => e.serieId === se.id && e.datum === datum)) continue;
+      S.daten.eintraege.push({ id: uid(), erstellt: Date.now(), datum, typ: se.typ, beschreibung: se.beschreibung, kategorie: se.kategorie,
+        betrag: se.betrag, waehrung: se.waehrung, kurs: se.waehrung === 'RSD' ? S.daten.einstellungen.kurs : 1, serieId: se.id });
+      neu++;
+    }
+  }
+  return neu;
+}
+async function datenBereit() {
+  if (serienAusfuehren()) await speichern();
 }
 
 /* ================= Haupt-Rahmen ================= */
@@ -360,10 +393,11 @@ function eintragZeile(e, mitJahr) {
   const [j, m, t] = e.datum.split('-');
   return h('div', { class: 'zeile ' + e.typ, role: 'button', tabindex: 0, onclick: () => formular(e), onkeydown: ev => { if (ev.key === 'Enter') formular(e); } },
     h('span', { class: 'datum' }, mitJahr ? `${t}.${m}.${j.slice(2)}` : `${t}.${m}.`),
-    h('span', { class: 'text' }, h('div', { class: 'beschr' }, e.beschreibung || '–'), h('div', { class: 'kat' }, e.kategorie)),
+    h('span', { class: 'text' }, h('div', { class: 'beschr' }, e.beschreibung || '–'), h('div', { class: 'kat' }, e.kategorie + (e.serieId ? ' · ↻ ' + serienText(e.serieId) : ''))),
     e.beleg ? h('button', { class: 'beleg-btn', title: 'Beleg ansehen', 'aria-label': 'Beleg ansehen', onclick: ev => { ev.stopPropagation(); belegZeigen(e.beleg); } }, '📎') : h('span'),
     h('span', { class: 'betrag' }, (e.typ === 'aus' ? '− ' : '+ ') + eur(inEur(e)), e.waehrung === 'RSD' ? h('span', { class: 'orig' }, rsd(e.betrag)) : null));
 }
+function serienText(id) { const se = S.daten.serien.find(x => x.id === id); return se ? INTERVALLE[se.intervall] : 'wiederkehrend'; }
 function offenAbschnitt(offen, key) {
   return h('section', { class: 'abschnitt offen' },
     h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Noch offen'), h('span', { class: 'hinweis' }, 'Fixkosten & regelmäßige Posten')),
@@ -500,6 +534,17 @@ function einstellungenAnsicht() {
           h('button', { class: 'klein-btn', onclick: () => vorlageFormular(v) }, 'Ändern'),
           h('button', { class: 'klein-btn', onclick: () => { if (confirm(`„${v.name}“ entfernen? Bereits eingetragene Beträge bleiben.`)) { E.vorlagen = E.vorlagen.filter(x => x !== v); speichern(); zeichnen(); } } }, 'Entfernen'))),
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn zweit', onclick: () => vorlageFormular() }, '+ Posten hinzufügen')))),
+    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Wiederkehrende Buchungen')),
+      h('div', { class: 'einst' },
+        h('p', null, 'Gleichbleibende Beträge wie Netflix oder Versicherungen. Sie werden automatisch eingetragen. Neu anlegen: beim Eintragen „Wiederholen“ wählen.'),
+        S.daten.serien.length ? S.daten.serien.map(se => h('div', { class: 'vorlage' },
+          h('div', null, h('div', null, se.beschreibung || se.kategorie),
+            h('div', { class: 'kat' }, `${se.typ === 'ein' ? 'Einnahme' : 'Ausgabe'} · ${se.waehrung === 'RSD' ? rsd(se.betrag) : eur(se.betrag)} · ${INTERVALLE[se.intervall]} · seit ${se.start.split('-').reverse().join('.')}` + (se.ende ? ` · beendet ${se.ende.split('-').reverse().join('.')}` : ''))),
+          !se.ende ? h('button', { class: 'klein-btn', onclick: () => serieFormular(se) }, 'Ändern') : h('span'),
+          !se.ende
+            ? h('button', { class: 'klein-btn', onclick: async () => { if (confirm(`„${se.beschreibung}“ beenden? Ab heute wird nichts mehr eingetragen, bisherige Einträge bleiben.`)) { se.ende = heute(); await speichern(); zeichnen(); } } }, 'Beenden')
+            : h('button', { class: 'klein-btn', onclick: async () => { if (confirm('Aus der Liste entfernen? Bisherige Einträge bleiben.')) { S.daten.serien = S.daten.serien.filter(x => x !== se); await speichern(); zeichnen(); } } }, 'Entfernen')))
+          : h('p', { style: 'font-style:italic' }, 'Noch keine.'))),
     h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Kategorien')),
       h('div', { class: 'einst' }, katBlock('Ausgaben', 'katAus'), katBlock('Einnahmen', 'katEin'))),
     h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Daten & Konto')),
@@ -560,6 +605,23 @@ function formular(eintrag, opt = {}) {
   let waehrung = eintrag ? eintrag.waehrung : (v ? v.waehrung : 'EUR');
   let beleg = eintrag ? eintrag.beleg || null : null;
   let neueDatei = null; let belegEntfernt = false;
+  const serie = eintrag && eintrag.serieId ? S.daten.serien.find(x => x.id === eintrag.serieId) : null;
+  const wiederholSel = h('select', null,
+    h('option', { value: '0' }, 'Nein, einmalig'),
+    h('option', { value: '1' }, 'Monatlich'),
+    h('option', { value: '3' }, 'Vierteljährlich'),
+    h('option', { value: '12' }, 'Jährlich'));
+  const wiederholFeld = serie
+    ? h('div', { class: 'feld' }, h('label', null, 'Wiederholung'),
+        h('div', { class: 'serie-info' },
+          h('span', null, `↻ ${INTERVALLE[serie.intervall]} seit ${serie.start.split('-').reverse().join('.')}` + (serie.ende ? ' · beendet' : '')),
+          !serie.ende ? h('button', { type: 'button', class: 'klein-btn', onclick: async () => {
+            if (!confirm(`„${serie.beschreibung}“ ab jetzt nicht mehr automatisch eintragen? Bisherige Einträge bleiben.`)) return;
+            serie.ende = eintrag.datum; await speichern(); zu(); zeichnen(); toast('Wiederholung beendet');
+          } }, 'Wiederholung beenden') : null),
+        h('div', { class: 'umrechnung' }, 'Änderungen hier gelten nur für diesen Monat. Betrag für alle künftigen Monate ändern: Einstellungen › Wiederkehrende Buchungen.'))
+    : h('div', { class: 'feld' }, h('label', null, 'Wiederholen'), wiederholSel,
+        h('div', { class: 'umrechnung' }, 'Wird dann automatisch jeden Monat / jedes Quartal / jedes Jahr eingetragen.'));
 
   const datumIn = h('input', { type: 'date', value: startDatum, required: true });
   const beschrIn = h('input', { type: 'text', value: eintrag ? eintrag.beschreibung : (v ? v.name : ''), placeholder: 'z. B. Lidl, Strom November …', maxlength: 120 });
@@ -618,8 +680,15 @@ function formular(eintrag, opt = {}) {
     try {
       const ziel = eintrag || { id: uid(), erstellt: Date.now() };
       const alterKurs = eintrag && eintrag.waehrung === 'RSD' ? eintrag.kurs : null;
+      // Serien-Eintrag auf anderes Datum verschoben: alten Termin nicht neu erzeugen
+      if (serie && eintrag.datum !== datumIn.value) (serie.ausgelassen = serie.ausgelassen || []).push(eintrag.datum);
       Object.assign(ziel, { datum: datumIn.value, typ, beschreibung: beschrIn.value.trim(), kategorie: katSel.value, betrag: rund2(betrag), waehrung, kurs: waehrung === 'RSD' ? (alterKurs || E.kurs) : 1 });
       if (v) ziel.vorlageId = v.id;
+      const intervall = Number(wiederholSel.value);
+      if (!serie && intervall) {
+        const se = { id: uid(), typ, beschreibung: ziel.beschreibung, kategorie: ziel.kategorie, betrag: ziel.betrag, waehrung, intervall, start: ziel.datum, ende: null, ausgelassen: [] };
+        S.daten.serien.push(se); ziel.serieId = se.id;
+      }
       if ((belegEntfernt || neueDatei) && beleg) { S.speicher.belegLoeschen(beleg.id).catch(() => {}); belegCache.delete(beleg.id); delete ziel.beleg; }
       if (neueDatei) {
         const blob = await bildVerkleinern(neueDatei);
@@ -628,6 +697,7 @@ function formular(eintrag, opt = {}) {
         ziel.beleg = await S.speicher.belegAblegen(blob, name);
       }
       if (neu) S.daten.eintraege.push(ziel);
+      serienAusfuehren();
       await speichern();
       zu(); zeichnen(); toast(neu ? 'Eingetragen' : 'Geändert');
     } catch (err) {
@@ -641,11 +711,14 @@ function formular(eintrag, opt = {}) {
     h('div', { class: 'feld' }, h('label', null, 'Beschreibung'), beschrIn),
     h('div', { class: 'feld' }, h('label', null, 'Betrag'),
       h('div', { class: 'betrag-feld' }, betragIn, h('div', { class: 'umschalter' }, wBtns.EUR, wBtns.RSD)), umrechnung),
+    wiederholFeld,
     h('div', { class: 'feld' }, h('label', null, 'Beleg'), belegBox, dateiIn),
     h('div', { class: 'fenster-fuss' },
       !neu ? h('button', { type: 'button', class: 'btn gefahr', onclick: async () => {
         if (!confirm('Diesen Eintrag löschen?' + (beleg ? ' Der Beleg kommt in den Papierkorb.' : ''))) return;
         S.daten.eintraege = S.daten.eintraege.filter(x => x !== eintrag);
+        // Gelöschter Serien-Monat soll nicht automatisch wiederkommen
+        if (serie) (serie.ausgelassen = serie.ausgelassen || []).push(eintrag.datum);
         if (beleg) S.speicher.belegLoeschen(beleg.id).catch(() => {});
         await speichern(); zu(); zeichnen(); toast('Gelöscht');
       } }, 'Löschen') : null,
@@ -654,6 +727,29 @@ function formular(eintrag, opt = {}) {
   setTyp(typ); setW(waehrung); belegZeichnen();
   const zu = fenster([h('h2', null, neu ? (v ? v.name + ' eintragen' : 'Neuer Eintrag') : 'Eintrag ändern'), form]);
   setTimeout(() => (v || eintrag ? betragIn : beschrIn).focus(), 50);
+}
+
+/* ---------- Wiederkehrende Buchung ändern ---------- */
+function serieFormular(se) {
+  const E = S.daten.einstellungen;
+  const beschr = h('input', { type: 'text', value: se.beschreibung });
+  const kat = h('select', null, (se.typ === 'ein' ? E.katEin : E.katAus).concat((se.typ === 'ein' ? E.katEin : E.katAus).includes(se.kategorie) ? [] : [se.kategorie]).map(k => h('option', { value: k, selected: k === se.kategorie }, k)));
+  const betrag = h('input', { type: 'text', inputmode: 'decimal', value: zahlFmt.format(se.betrag) });
+  const waehr = h('select', null, h('option', { value: 'EUR', selected: se.waehrung === 'EUR' }, '€'), h('option', { value: 'RSD', selected: se.waehrung === 'RSD' }, 'RSD'));
+  const intervall = h('select', null, Object.entries(INTERVALLE).map(([k, t]) => h('option', { value: k, selected: Number(k) === se.intervall }, t[0].toUpperCase() + t.slice(1))));
+  const zu = fenster([h('h2', null, 'Wiederkehrende Buchung'),
+    h('form', { class: 'formular', onsubmit: async ev => {
+      ev.preventDefault();
+      const b = parseBetrag(betrag.value); if (!(b > 0)) return toast('Bitte einen Betrag eingeben');
+      Object.assign(se, { beschreibung: beschr.value.trim(), kategorie: kat.value, betrag: rund2(b), waehrung: waehr.value, intervall: Number(intervall.value) });
+      await speichern(); zu(); zeichnen(); toast('Gilt ab dem nächsten fälligen Termin');
+    } },
+      h('div', { class: 'feld' }, h('label', null, 'Beschreibung'), beschr),
+      h('div', { class: 'feld' }, h('label', null, 'Kategorie'), kat),
+      h('div', { class: 'feld' }, h('label', null, 'Betrag'), h('div', { class: 'betrag-feld' }, betrag, waehr)),
+      h('div', { class: 'feld' }, h('label', null, 'Wiederholen'), intervall),
+      h('p', { class: 'umrechnung' }, 'Gilt für alle künftigen Einträge. Bereits eingetragene Monate bleiben, wie sie sind.'),
+      h('div', { class: 'fenster-fuss' }, h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), h('button', { class: 'btn', type: 'submit' }, 'Speichern'))))]);
 }
 
 /* ---------- Fixkosten-Vorlage ---------- */

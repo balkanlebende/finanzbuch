@@ -242,3 +242,5 @@ input:focus, select:focus { outline: 2px solid var(--bronze); outline-offset: 0;
   .reiter button { padding: 10px 10px 12px; }
 }
 @media (max-width: 520px) { .abschnitt-kopf .hinweis { display: none; } }
+.serie-info { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--papier); border: 1px solid var(--linie); border-radius: 10px; padding: 9px 11px; }
+.serie-info span { flex: 1; min-width: 160px; }
