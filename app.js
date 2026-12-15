@@ -1,0 +1,721 @@
+'use strict';
+/* Mein Finanzbuch – privates Haushaltsbuch
+   Daten: Google Drive (Ordner "Finanzbuch") oder Demo-Modus (nur dieses Gerät). */
+
+const MONATE = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const MON_KURZ = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+const CFG = window.FINANZBUCH_CONFIG || {};
+
+/* ================= Hilfsfunktionen ================= */
+const eurFmt = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
+const zahlFmt = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
+const eur = n => eurFmt.format(n || 0);
+const rsd = n => zahlFmt.format(n) + ' RSD';
+const pad = n => String(n).padStart(2, '0');
+const heute = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const monatsKey = (j, m) => `${j}-${pad(m + 1)}`;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const rund2 = n => Math.round(n * 100) / 100;
+
+function parseBetrag(s) {
+  s = String(s || '').trim().replace(/\s|€|rsd|din/gi, '');
+  if (!s) return NaN;
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  return parseFloat(s);
+}
+function betragAnzeige(n) { return zahlFmt.format(n).replace(/\./g, ' '); }
+function inEur(e) { return e.waehrung === 'RSD' ? rund2(e.betrag / (e.kurs || 1)) : e.betrag; }
+
+// DOM-Helfer: Text wird immer als Text gesetzt (nie als HTML) – schützt vor eingeschleustem Code.
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'style') el.setAttribute('style', v);
+    else if (k in el && k !== 'list') el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+function toast(text, ms = 2200) {
+  const t = document.getElementById('toast');
+  t.textContent = text; t.classList.add('zeigen');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('zeigen'), ms);
+}
+
+/* ================= Standard-Daten ================= */
+function standardDaten() {
+  return {
+    version: 1,
+    einstellungen: {
+      kurs: 117.2,
+      katAus: ['Lebensmittel', 'Miete & Wohnen', 'Strom', 'Nebenkosten', 'Internet & TV', 'Mobilfunk', 'Auto & Tanken',
+        'Gesundheit', 'Versicherungen', 'Haushalt', 'Kleidung', 'Freizeit & Ausflüge', 'Business & Content', 'Abos', 'Geschenke', 'Sonstiges'],
+      katEin: ['Haupteinnahme', 'Sonstige Einnahmen'],
+      vorlagen: [
+        { id: uid(), typ: 'aus', name: 'Strom', kategorie: 'Strom', betrag: null, waehrung: 'RSD' },
+        { id: uid(), typ: 'aus', name: 'Nebenkosten (Infostan)', kategorie: 'Nebenkosten', betrag: null, waehrung: 'RSD' },
+        { id: uid(), typ: 'aus', name: 'Internet & TV (MTS)', kategorie: 'Internet & TV', betrag: null, waehrung: 'RSD' },
+        { id: uid(), typ: 'aus', name: 'Mobilfunk', kategorie: 'Mobilfunk', betrag: null, waehrung: 'RSD' }
+      ]
+    },
+    eintraege: []
+  };
+}
+
+/* ================= Speicher: Demo (nur dieses Gerät) ================= */
+const idb = {
+  db: null,
+  async open() {
+    if (this.db) return this.db;
+    this.db = await new Promise((res, rej) => {
+      const r = indexedDB.open('finanzbuch-demo', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('belege');
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    return this.db;
+  },
+  async op(mode, fn) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction('belege', mode); const req = fn(tx.objectStore('belege'));
+      tx.oncomplete = () => res(req && req.result); tx.onerror = () => rej(tx.error);
+    });
+  }
+};
+const DemoSpeicher = {
+  name: 'demo',
+  async laden() {
+    const roh = localStorage.getItem('finanzbuch-demo');
+    if (roh) return JSON.parse(roh);
+    const d = standardDaten(); await demoBeispiele(d); return d;
+  },
+  async speichern(d) { localStorage.setItem('finanzbuch-demo', JSON.stringify(d)); },
+  async belegAblegen(blob, name) { const id = uid(); await idb.op('readwrite', s => s.put({ blob, name, mime: blob.type }, id)); return { id, name, mime: blob.type }; },
+  async belegHolen(id) { const r = await idb.op('readonly', s => s.get(id)); return r ? r.blob : null; },
+  async belegLoeschen(id) { await idb.op('readwrite', s => s.delete(id)); },
+  async zuruecksetzen() { localStorage.removeItem('finanzbuch-demo'); await idb.op('readwrite', s => s.clear()); }
+};
+
+async function demoBeispiele(d) {
+  const j = new Date().getFullYear(), m = new Date().getMonth();
+  const k = d.einstellungen.kurs;
+  const v = d.einstellungen.vorlagen;
+  const add = (mo, tag, typ, beschreibung, kategorie, betrag, waehrung, extra = {}) => {
+    const dt = new Date(j, m - mo, tag);
+    d.eintraege.push({ id: uid(), datum: `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`, typ, beschreibung, kategorie, betrag, waehrung, kurs: k, ...extra });
+  };
+  for (let mo = 0; mo < 4; mo++) {
+    add(mo, 1, 'ein', 'Haupteinnahme', 'Haupteinnahme', 1450, 'EUR');
+    if (mo % 2 === 0) add(mo, 15, 'ein', 'Kooperation', 'Sonstige Einnahmen', 180, 'EUR');
+    add(mo, 3, 'aus', 'Miete', 'Miete & Wohnen', 350, 'EUR');
+    add(mo, 6, 'aus', 'Maxi Einkauf', 'Lebensmittel', 6840 + mo * 310, 'RSD');
+    add(mo, 13, 'aus', 'Pijaca Zemun', 'Lebensmittel', 2350, 'RSD');
+    add(mo, 20, 'aus', 'Lidl', 'Lebensmittel', 5120 - mo * 200, 'RSD');
+    add(mo, 9, 'aus', 'Tanken', 'Auto & Tanken', 5500, 'RSD');
+    if (mo > 0) {
+      add(mo, 10, 'aus', 'Strom', 'Strom', 4200 + mo * 700, 'RSD', { vorlageId: v[0].id });
+      add(mo, 12, 'aus', 'Nebenkosten (Infostan)', 'Nebenkosten', 3900, 'RSD', { vorlageId: v[1].id });
+      add(mo, 8, 'aus', 'Internet & TV (MTS)', 'Internet & TV', 3599, 'RSD', { vorlageId: v[2].id });
+    }
+    add(mo, 8, 'aus', 'Mobilfunk', 'Mobilfunk', 1999, 'RSD', { vorlageId: v[3].id });
+    add(mo, 12, 'aus', 'Claude-Abo', 'Abos', 2599, 'RSD');
+  }
+  // Beispiel-Beleg als Bild
+  try {
+    const c = document.createElement('canvas'); c.width = 600; c.height = 900;
+    const g = c.getContext('2d');
+    g.fillStyle = '#fffdf8'; g.fillRect(0, 0, 600, 900);
+    g.fillStyle = '#2A211B'; g.font = 'bold 38px Georgia'; g.textAlign = 'center';
+    g.fillText('MAXI', 300, 80); g.font = '22px monospace'; g.fillText('Beispiel-Beleg', 300, 120);
+    g.textAlign = 'left';
+    [['Hleb', '120,00'], ['Mleko 1l', '159,99'], ['Jaja 10 kom', '329,00'], ['Kajmak', '420,00'], ['Paprika 1kg', '249,00'], ['Kafa', '699,00']]
+      .forEach(([a, b], i) => { g.fillText(a, 60, 200 + i * 46); g.textAlign = 'right'; g.fillText(b, 540, 200 + i * 46); g.textAlign = 'left'; });
+    g.fillRect(60, 500, 480, 2); g.font = 'bold 28px monospace'; g.fillText('UKUPNO', 60, 550); g.textAlign = 'right'; g.fillText('6.840,00', 540, 550);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+    const b = await DemoSpeicher.belegAblegen(blob, 'beleg-maxi.jpg');
+    const e = d.eintraege.find(x => x.beschreibung === 'Maxi Einkauf');
+    if (e) e.beleg = b;
+  } catch (e) { /* ohne Beispielbeleg weiter */ }
+}
+
+/* ================= Speicher: Google Drive ================= */
+const DRIVE = 'https://www.googleapis.com/drive/v3';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const Google = {
+  token: null, ablauf: 0, client: null, warten: null,
+  laden() {
+    return new Promise((res, rej) => {
+      if (window.google && google.accounts) return res();
+      const s = document.createElement('script');
+      s.src = 'https://accounts.google.com/gsi/client'; s.onload = res; s.onerror = () => rej(new Error('Google-Anmeldung konnte nicht geladen werden.'));
+      document.head.append(s);
+    });
+  },
+  async anmelden() {
+    await this.laden();
+    if (!this.client) {
+      this.client = google.accounts.oauth2.initTokenClient({
+        client_id: CFG.googleClientId, scope: SCOPE,
+        callback: r => { const w = this.warten; this.warten = null; if (!w) return; r.error ? w.rej(new Error(r.error)) : (this.token = r.access_token, this.ablauf = Date.now() + (r.expires_in - 120) * 1000, w.res()); },
+        error_callback: e => { const w = this.warten; this.warten = null; if (w) w.rej(new Error(e.type || 'abgebrochen')); }
+      });
+    }
+    await new Promise((res, rej) => { this.warten = { res, rej }; this.client.requestAccessToken({ prompt: '' }); });
+  },
+  gueltig() { return this.token && Date.now() < this.ablauf; },
+  async sicherToken() {
+    if (this.gueltig()) return;
+    // Neu verbinden braucht einen Tipp (sonst blockt der Browser das Google-Fenster)
+    await neuVerbindenFenster();
+  },
+  abmelden() {
+    if (this.token && window.google) google.accounts.oauth2.revoke(this.token, () => {});
+    this.token = null; this.ablauf = 0;
+  }
+};
+async function api(url, opt = {}, nochmal = true) {
+  await Google.sicherToken();
+  const r = await fetch(url, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + Google.token } });
+  if (r.status === 401 && nochmal) { Google.token = null; return api(url, opt, false); }
+  if (!r.ok) throw new Error('Google Drive meldet Fehler ' + r.status);
+  return r;
+}
+const q = s => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+const DriveSpeicher = {
+  name: 'drive', ordner: null, belegOrdner: null, datei: null,
+  async suchen(query) {
+    const r = await api(`${DRIVE}/files?q=${encodeURIComponent(query)}&fields=files(id,name)&spaces=drive&pageSize=10`);
+    return (await r.json()).files || [];
+  },
+  async ordnerHolen(name, eltern) {
+    const f = await this.suchen(`name='${q(name)}' and mimeType='application/vnd.google-apps.folder' and trashed=false and '${eltern}' in parents`);
+    if (f.length) return f[0].id;
+    const r = await api(`${DRIVE}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: [eltern] }) });
+    return (await r.json()).id;
+  },
+  async hochladen(meta, blob) {
+    const f = new FormData();
+    f.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
+    f.append('file', blob);
+    const r = await api(`${UPLOAD}/files?uploadType=multipart&fields=id,name,mimeType`, { method: 'POST', body: f });
+    return r.json();
+  },
+  async laden() {
+    this.ordner = await this.ordnerHolen('Finanzbuch', 'root');
+    this.belegOrdner = await this.ordnerHolen('Belege', this.ordner);
+    const f = await this.suchen(`name='finanzbuch-daten.json' and '${this.ordner}' in parents and trashed=false`);
+    if (!f.length) { const d = standardDaten(); await this.speichern(d); return d; }
+    this.datei = f[0].id;
+    const r = await api(`${DRIVE}/files/${this.datei}?alt=media`);
+    return r.json();
+  },
+  async speichern(d) {
+    const blob = new Blob([JSON.stringify(d)], { type: 'application/json' });
+    if (!this.datei) {
+      const r = await this.hochladen({ name: 'finanzbuch-daten.json', parents: [this.ordner], mimeType: 'application/json' }, blob);
+      this.datei = r.id;
+    } else {
+      await api(`${UPLOAD}/files/${this.datei}?uploadType=media`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: blob });
+    }
+  },
+  async belegAblegen(blob, name) {
+    const r = await this.hochladen({ name, parents: [this.belegOrdner] }, blob);
+    return { id: r.id, name: r.name, mime: r.mimeType || blob.type };
+  },
+  async belegHolen(id) { const r = await api(`${DRIVE}/files/${id}?alt=media`); return r.blob(); },
+  // Nicht endgültig löschen: Beleg kommt in den Drive-Papierkorb.
+  async belegLoeschen(id) { await api(`${DRIVE}/files/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }); }
+};
+
+/* ================= Zustand ================= */
+const jetzt = new Date();
+const S = {
+  speicher: null, daten: null, ansicht: 'monat',
+  jahr: jetzt.getFullYear(), monat: jetzt.getMonth(),
+  stat: { zeitraum: String(jetzt.getFullYear()), von: '', bis: '', typ: 'aus', kategorie: null },
+  speicherStatus: 'ok'
+};
+const belegCache = new Map();
+
+let speicherKette = Promise.resolve();
+function speichern() {
+  S.speicherStatus = 'laeuft'; statusZeigen();
+  const kopie = JSON.parse(JSON.stringify(S.daten));
+  speicherKette = speicherKette.then(() => S.speicher.speichern(kopie))
+    .then(() => { S.speicherStatus = 'ok'; statusZeigen(); })
+    .catch(err => { S.speicherStatus = 'fehler'; statusZeigen(); toast('Speichern fehlgeschlagen: ' + err.message, 5000); });
+  return speicherKette;
+}
+
+/* ================= Start / Anmeldung ================= */
+function startBild(fehler) {
+  const app = document.getElementById('app'); app.replaceChildren();
+  const hatGoogle = !!CFG.googleClientId;
+  // Demo nur beim Testen auf dem eigenen Rechner – in der Online-Version gibt es nur die Google-Anmeldung
+  const lokal = ['localhost', '127.0.0.1'].includes(location.hostname) || location.protocol === 'file:';
+  app.append(h('div', { class: 'start' }, h('div', { class: 'start-karte' },
+    h('img', { src: 'icon-192.png', alt: '' }),
+    h('h1', null, 'Mein Finanzbuch'),
+    h('p', null, 'Einnahmen, Ausgaben und Belege – privat in deinem Google Drive.'),
+    fehler ? h('p', { style: 'color:var(--rost)' }, fehler) : null,
+    hatGoogle ? h('button', { class: 'btn', onclick: googleStart }, 'Mit Google anmelden') :
+      h('p', { class: 'klein' }, 'Google-Anmeldung ist noch nicht eingerichtet.'),
+    lokal ? h('button', { class: 'btn zweit', onclick: demoStart }, 'Demo ansehen (nur auf diesem Gerät)') : null,
+    h('div', { class: 'klein' }, 'Nur du hast Zugriff. Die Daten liegen im Ordner „Finanzbuch“ in deinem Google Drive.')
+  )));
+}
+async function googleStart() {
+  try {
+    await Google.anmelden();
+    S.speicher = DriveSpeicher;
+    ladeBild('Lade deine Daten aus Google Drive …');
+    S.daten = migrieren(await DriveSpeicher.laden());
+    localStorage.setItem('finanzbuch-modus', 'drive');
+    zeichnen();
+  } catch (e) { startBild('Anmeldung nicht geklappt: ' + e.message); }
+}
+async function demoStart() {
+  S.speicher = DemoSpeicher;
+  S.daten = migrieren(await DemoSpeicher.laden());
+  await DemoSpeicher.speichern(S.daten);
+  zeichnen();
+}
+function ladeBild(text) {
+  document.getElementById('app').replaceChildren(h('div', { class: 'start' }, h('div', { class: 'start-karte' }, h('img', { src: 'icon-192.png', alt: '' }), h('p', null, text))));
+}
+function migrieren(d) {
+  const std = standardDaten();
+  d.einstellungen = { ...std.einstellungen, ...(d.einstellungen || {}) };
+  d.eintraege = d.eintraege || [];
+  return d;
+}
+
+/* ================= Haupt-Rahmen ================= */
+function zeichnen() {
+  const app = document.getElementById('app'); app.replaceChildren();
+  const reiter = [['monat', 'Monat'], ['jahr', 'Jahr'], ['statistik', 'Statistik'], ['einstellungen', 'Einstellungen']];
+  app.append(
+    h('header', { class: 'kopf' },
+      h('div', { class: 'kopf-zeile' },
+        h('h1', null, 'Mein Finanzbuch'),
+        h('div', { class: 'status' },
+          S.speicher.name === 'demo' ? h('span', { class: 'badge' }, 'DEMO') : null,
+          h('span', { id: 'speicherstatus' }))),
+      h('nav', { class: 'reiter' }, reiter.map(([k, t]) =>
+        h('button', { class: S.ansicht === k ? 'aktiv' : '', onclick: () => { S.ansicht = k; zeichnen(); window.scrollTo(0, 0); } }, t)))),
+    h('main', null, ({ monat: monatAnsicht, jahr: jahrAnsicht, statistik: statistikAnsicht, einstellungen: einstellungenAnsicht })[S.ansicht]()),
+    S.ansicht !== 'einstellungen' ? h('button', { class: 'plus', title: 'Neuer Eintrag', 'aria-label': 'Neuer Eintrag', onclick: () => formular() }, '+') : null
+  );
+  statusZeigen();
+}
+function statusZeigen() {
+  const el = document.getElementById('speicherstatus'); if (!el) return;
+  el.textContent = { ok: S.speicher.name === 'drive' ? 'In Drive gespeichert ✓' : 'Nur auf diesem Gerät', laeuft: 'Speichert …', fehler: 'Nicht gespeichert!' }[S.speicherStatus];
+}
+
+/* ================= Summen ================= */
+function eintraegeIm(praefix) { return S.daten.eintraege.filter(e => e.datum.startsWith(praefix)); }
+function summe(liste, typ) { return rund2(liste.filter(e => e.typ === typ).reduce((s, e) => s + inEur(e), 0)); }
+function summenKarten(liste) {
+  const ein = summe(liste, 'ein'), aus = summe(liste, 'aus'), rest = rund2(ein - aus);
+  return h('div', { class: 'summen' },
+    h('div', { class: 'summe ein' }, h('div', { class: 'lbl' }, 'Einnahmen'), h('div', { class: 'wert' }, eur(ein))),
+    h('div', { class: 'summe aus' }, h('div', { class: 'lbl' }, 'Ausgaben'), h('div', { class: 'wert' }, eur(aus))),
+    h('div', { class: 'summe rest' }, h('div', { class: 'lbl' }, 'Übrig'), h('div', { class: 'wert' + (rest < 0 ? ' minus' : '') }, eur(rest))));
+}
+
+/* ================= Monatsansicht ================= */
+function monatAnsicht() {
+  const key = monatsKey(S.jahr, S.monat);
+  const liste = eintraegeIm(key).sort((a, b) => a.datum.localeCompare(b.datum) || (a.erstellt || 0) - (b.erstellt || 0));
+  const wechsel = d => { let m = S.monat + d, j = S.jahr; if (m < 0) { m = 11; j--; } if (m > 11) { m = 0; j++; } S.monat = m; S.jahr = j; zeichnen(); };
+  const offen = S.daten.einstellungen.vorlagen.filter(v => !liste.some(e => e.vorlageId === v.id));
+  return h('div', null,
+    h('div', { class: 'nav' },
+      h('button', { class: 'rund', onclick: () => wechsel(-1), 'aria-label': 'Vormonat' }, '‹'),
+      h('h2', null, `${MONATE[S.monat]} ${S.jahr}`),
+      h('button', { class: 'rund', onclick: () => wechsel(1), 'aria-label': 'Nächster Monat' }, '›')),
+    summenKarten(liste),
+    listeAbschnitt('Einnahmen', liste.filter(e => e.typ === 'ein'), 'ein'),
+    offen.length ? offenAbschnitt(offen, key) : null,
+    listeAbschnitt('Ausgaben', liste.filter(e => e.typ === 'aus'), 'aus'));
+}
+function listeAbschnitt(titel, liste, typ, mitJahr) {
+  return h('section', { class: 'abschnitt' },
+    h('div', { class: 'abschnitt-kopf' }, h('h3', null, titel), h('span', { class: 'zwischensumme' }, eur(summe(liste, typ)))),
+    liste.length ? [h('div', { class: 'spalten' }, h('span', null, 'Datum'), h('span', null, 'Beschreibung'), h('span'), h('span', { class: 'r' }, 'Betrag')),
+      ...liste.map(e => eintragZeile(e, mitJahr))]
+      : h('div', { class: 'leer' }, typ === 'ein' ? 'Noch keine Einnahmen eingetragen.' : 'Noch keine Ausgaben eingetragen.'));
+}
+function eintragZeile(e, mitJahr) {
+  const [j, m, t] = e.datum.split('-');
+  return h('div', { class: 'zeile ' + e.typ, role: 'button', tabindex: 0, onclick: () => formular(e), onkeydown: ev => { if (ev.key === 'Enter') formular(e); } },
+    h('span', { class: 'datum' }, mitJahr ? `${t}.${m}.${j.slice(2)}` : `${t}.${m}.`),
+    h('span', { class: 'text' }, h('div', { class: 'beschr' }, e.beschreibung || '–'), h('div', { class: 'kat' }, e.kategorie)),
+    e.beleg ? h('button', { class: 'beleg-btn', title: 'Beleg ansehen', 'aria-label': 'Beleg ansehen', onclick: ev => { ev.stopPropagation(); belegZeigen(e.beleg); } }, '📎') : h('span'),
+    h('span', { class: 'betrag' }, (e.typ === 'aus' ? '− ' : '+ ') + eur(inEur(e)), e.waehrung === 'RSD' ? h('span', { class: 'orig' }, rsd(e.betrag)) : null));
+}
+function offenAbschnitt(offen, key) {
+  return h('section', { class: 'abschnitt offen' },
+    h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Noch offen'), h('span', { class: 'hinweis' }, 'Fixkosten & regelmäßige Posten')),
+    offen.map(v => h('div', { class: 'zeile' },
+      h('span', { class: 'datum' }, '–'),
+      h('span', { class: 'text' }, h('div', { class: 'beschr' }, v.name), h('div', { class: 'kat' }, v.kategorie + (v.betrag ? ' · ' + (v.waehrung === 'RSD' ? rsd(v.betrag) : eur(v.betrag)) : ' · Betrag jeden Monat neu'))),
+      h('button', { class: 'klein-btn', onclick: () => formular(null, { vorlage: v, monatKey: key }) }, 'Eintragen'))));
+}
+
+/* ================= Jahresansicht ================= */
+function jahrAnsicht() {
+  const alle = eintraegeIm(String(S.jahr));
+  const maxAus = Math.max(1, ...Array.from({ length: 12 }, (_, m) => summe(eintraegeIm(monatsKey(S.jahr, m)), 'aus')));
+  return h('div', null,
+    h('div', { class: 'nav' },
+      h('button', { class: 'rund', onclick: () => { S.jahr--; zeichnen(); }, 'aria-label': 'Vorjahr' }, '‹'),
+      h('h2', null, String(S.jahr)),
+      h('button', { class: 'rund', onclick: () => { S.jahr++; zeichnen(); }, 'aria-label': 'Nächstes Jahr' }, '›')),
+    summenKarten(alle),
+    h('div', { class: 'jahr-raster' }, MONATE.map((name, m) => {
+      const l = eintraegeIm(monatsKey(S.jahr, m)); const ein = summe(l, 'ein'), aus = summe(l, 'aus'), rest = rund2(ein - aus);
+      const istJetzt = S.jahr === jetzt.getFullYear() && m === jetzt.getMonth();
+      return h('button', { class: 'monat-karte' + (istJetzt ? ' jetzt' : '') + (l.length ? '' : ' leer-monat'), onclick: () => { S.monat = m; S.ansicht = 'monat'; zeichnen(); window.scrollTo(0, 0); } },
+        h('h3', null, name),
+        h('div', { class: 'r' }, h('span', null, 'Ein'), h('span', null, eur(ein))),
+        h('div', { class: 'r' }, h('span', null, 'Aus'), h('span', null, eur(aus))),
+        h('div', { class: 'r rest' + (rest < 0 ? ' minus' : '') }, h('span', null, 'Übrig'), h('span', null, eur(rest))),
+        h('div', { class: 'balken', title: 'Ausgaben im Vergleich' }, h('div', { style: `width:${Math.round(aus / maxAus * 100)}%` })));
+    })));
+}
+
+/* ================= Statistik ================= */
+function zeitraumGrenzen() {
+  const st = S.stat;
+  if (st.zeitraum === '12') {
+    const ende = new Date(jetzt.getFullYear(), jetzt.getMonth(), 1); const anf = new Date(ende.getFullYear(), ende.getMonth() - 11, 1);
+    return [monatsKey(anf.getFullYear(), anf.getMonth()), monatsKey(ende.getFullYear(), ende.getMonth())];
+  }
+  if (st.zeitraum === 'eigen') return [st.von || monatsKey(jetzt.getFullYear(), 0), st.bis || monatsKey(jetzt.getFullYear(), jetzt.getMonth())];
+  return [st.zeitraum + '-01', st.zeitraum + '-12'];
+}
+function monateZwischen(von, bis) {
+  const out = []; let [j, m] = von.split('-').map(Number); const [jb, mb] = bis.split('-').map(Number);
+  while ((j < jb || (j === jb && m <= mb)) && out.length < 120) { out.push(`${j}-${pad(m)}`); m++; if (m > 12) { m = 1; j++; } }
+  return out;
+}
+function statistikAnsicht() {
+  const st = S.stat;
+  const jahre = [...new Set([jetzt.getFullYear(), ...S.daten.eintraege.map(e => +e.datum.slice(0, 4))])].sort((a, b) => b - a);
+  const [von, bis] = zeitraumGrenzen();
+  const monate = monateZwischen(von, bis);
+  const liste = S.daten.eintraege.filter(e => e.typ === st.typ && e.datum.slice(0, 7) >= von && e.datum.slice(0, 7) <= bis);
+  const gesamt = rund2(liste.reduce((s, e) => s + inEur(e), 0));
+  // Durchschnitt nur über Monate, in denen überhaupt etwas eingetragen ist
+  const aktiveMonate = Math.max(1, monate.filter(mk => S.daten.eintraege.some(e => e.datum.startsWith(mk))).length);
+  const rerender = () => zeichnen();
+
+  const filter = h('div', { class: 'filter' },
+    h('div', { class: 'feld' }, h('label', null, 'Zeitraum'),
+      h('select', { onchange: ev => { st.zeitraum = ev.target.value; st.kategorie = null; rerender(); } },
+        jahre.map(j => h('option', { value: String(j), selected: st.zeitraum === String(j) }, 'Jahr ' + j)),
+        h('option', { value: '12', selected: st.zeitraum === '12' }, 'Letzte 12 Monate'),
+        h('option', { value: 'eigen', selected: st.zeitraum === 'eigen' }, 'Eigener Zeitraum …'))),
+    st.zeitraum === 'eigen' ? [
+      h('div', { class: 'feld' }, h('label', null, 'Von'), h('input', { type: 'month', value: von, onchange: ev => { st.von = ev.target.value; rerender(); } })),
+      h('div', { class: 'feld' }, h('label', null, 'Bis'), h('input', { type: 'month', value: bis, onchange: ev => { st.bis = ev.target.value; rerender(); } }))] : null,
+    h('div', { class: 'feld' }, h('span', { class: 'lbl' }, 'Art'),
+      h('div', { class: 'umschalter' },
+        h('button', { class: st.typ === 'aus' ? 'aktiv' : '', onclick: () => { st.typ = 'aus'; st.kategorie = null; rerender(); } }, 'Ausgaben'),
+        h('button', { class: st.typ === 'ein' ? 'aktiv' : '', onclick: () => { st.typ = 'ein'; st.kategorie = null; rerender(); } }, 'Einnahmen'))));
+
+  const zeitText = st.zeitraum === '12' ? 'letzte 12 Monate' : st.zeitraum === 'eigen' ? `${von} bis ${bis}` : 'Jahr ' + st.zeitraum;
+
+  if (st.kategorie) {
+    const kl = liste.filter(e => e.kategorie === st.kategorie).sort((a, b) => a.datum.localeCompare(b.datum));
+    const proMonat = monate.map(mk => rund2(kl.filter(e => e.datum.startsWith(mk)).reduce((s, e) => s + inEur(e), 0)));
+    const max = Math.max(1, ...proMonat); const summeK = rund2(kl.reduce((s, e) => s + inEur(e), 0));
+    return h('div', null, filter,
+      h('button', { class: 'zurueck', onclick: () => { st.kategorie = null; rerender(); } }, '‹ Alle Kategorien'),
+      h('div', { class: 'summen' },
+        h('div', { class: 'summe aus' }, h('div', { class: 'lbl' }, st.kategorie), h('div', { class: 'wert' }, eur(summeK))),
+        h('div', { class: 'summe' }, h('div', { class: 'lbl' }, 'Ø pro Monat'), h('div', { class: 'wert' }, eur(summeK / aktiveMonate))),
+        h('div', { class: 'summe' }, h('div', { class: 'lbl' }, 'Anteil'), h('div', { class: 'wert' }, gesamt ? Math.round(summeK / gesamt * 100) + ' %' : '–'))),
+      h('section', { class: 'abschnitt' },
+        h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Verlauf'), h('span', { class: 'hinweis' }, zeitText)),
+        h('div', { class: 'saeulen' }, proMonat.map(w => h('div', { class: 'saeule' }, h('span', { class: 'w' }, w ? Math.round(w) + ' €' : ''), h('div', { class: 's', style: `height:${Math.round(w / max * 120)}px` })))),
+        h('div', { class: 'saeulen-achse' }, monate.map(mk => h('span', null, MON_KURZ[+mk.slice(5) - 1])))),
+      listeAbschnitt('Alle Einträge', kl, st.typ, true));
+  }
+
+  const proKat = {};
+  liste.forEach(e => { proKat[e.kategorie] = (proKat[e.kategorie] || 0) + inEur(e); });
+  const reihen = Object.entries(proKat).sort((a, b) => b[1] - a[1]);
+  const max = reihen.length ? reihen[0][1] : 1;
+  return h('div', null, filter,
+    h('div', { class: 'summen' },
+      h('div', { class: 'summe ' + st.typ }, h('div', { class: 'lbl' }, st.typ === 'aus' ? 'Ausgaben gesamt' : 'Einnahmen gesamt'), h('div', { class: 'wert' }, eur(gesamt))),
+      h('div', { class: 'summe' }, h('div', { class: 'lbl' }, 'Ø pro Monat'), h('div', { class: 'wert' }, eur(gesamt / aktiveMonate))),
+      h('div', { class: 'summe' }, h('div', { class: 'lbl' }, 'Einträge'), h('div', { class: 'wert' }, String(liste.length)))),
+    h('section', { class: 'abschnitt' },
+      h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Nach Kategorie'), h('span', { class: 'hinweis' }, zeitText + ' · antippen für Details')),
+      reihen.length ? h('div', { class: 'balken-liste' }, reihen.map(([k, w]) =>
+        h('button', { class: 'balken-zeile', onclick: () => { st.kategorie = k; rerender(); } },
+          h('span', { class: 'name' }, k),
+          h('span', { class: 'spur' }, h('div', { style: `width:${Math.max(1, Math.round(w / max * 100))}%` })),
+          h('span', { class: 'wert' }, eur(w), h('small', null, Math.round(w / gesamt * 100) + ' %')))))
+        : h('div', { class: 'leer' }, 'Keine Einträge in diesem Zeitraum.')));
+}
+
+/* ================= Einstellungen ================= */
+function einstellungenAnsicht() {
+  const E = S.daten.einstellungen;
+  const kursIn = h('input', { type: 'text', inputmode: 'decimal', value: zahlFmt.format(E.kurs), style: 'width:120px' });
+  const katBlock = (titel, feld) => {
+    const neu = h('input', { type: 'text', placeholder: 'Neue Kategorie', style: 'flex:1;min-width:160px' });
+    const add = () => { const v = neu.value.trim(); if (!v || E[feld].includes(v)) return; E[feld].push(v); speichern(); zeichnen(); };
+    neu.addEventListener('keydown', ev => { if (ev.key === 'Enter') add(); });
+    return [h('h3', { style: 'font-size:19px;margin-top:6px' }, titel),
+      h('div', { class: 'chips' }, E[feld].map(k => h('span', { class: 'chip' }, k,
+        h('button', { title: 'Entfernen', 'aria-label': k + ' entfernen', onclick: () => { if (confirm(`Kategorie „${k}“ entfernen? Bestehende Einträge behalten sie.`)) { E[feld] = E[feld].filter(x => x !== k); speichern(); zeichnen(); } } }, '×')))),
+      h('div', { class: 'reihe' }, neu, h('button', { class: 'btn zweit', onclick: add }, 'Hinzufügen'))];
+  };
+  return h('div', null,
+    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Umrechnungskurs Dinar → Euro')),
+      h('div', { class: 'einst' },
+        h('p', null, 'Dinar-Beträge werden mit diesem Kurs in Euro umgerechnet. Ein neuer Kurs gilt für neue Einträge; alte Einträge behalten ihren Kurs.'),
+        h('div', { class: 'reihe' }, h('span', null, '1 € ='), kursIn, h('span', null, 'RSD'),
+          h('button', { class: 'btn', onclick: () => { const k = parseBetrag(kursIn.value); if (!(k > 0)) return toast('Bitte einen gültigen Kurs eingeben'); E.kurs = k; speichern(); toast('Kurs gespeichert'); } }, 'Speichern')))),
+    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Fixkosten & regelmäßige Posten')),
+      h('div', { class: 'einst' },
+        h('p', null, 'Diese Posten erscheinen jeden Monat unter „Noch offen“, bis du sie eingetragen hast. Ohne Betrag = Betrag jeden Monat neu (z. B. Strom).'),
+        E.vorlagen.map(v => h('div', { class: 'vorlage' },
+          h('div', null, h('div', null, v.name), h('div', { class: 'kat' }, (v.typ === 'ein' ? 'Einnahme · ' : 'Ausgabe · ') + v.kategorie + ' · ' + (v.betrag ? (v.waehrung === 'RSD' ? rsd(v.betrag) : eur(v.betrag)) : 'Betrag variabel'))),
+          h('button', { class: 'klein-btn', onclick: () => vorlageFormular(v) }, 'Ändern'),
+          h('button', { class: 'klein-btn', onclick: () => { if (confirm(`„${v.name}“ entfernen? Bereits eingetragene Beträge bleiben.`)) { E.vorlagen = E.vorlagen.filter(x => x !== v); speichern(); zeichnen(); } } }, 'Entfernen'))),
+        h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn zweit', onclick: () => vorlageFormular() }, '+ Posten hinzufügen')))),
+    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Kategorien')),
+      h('div', { class: 'einst' }, katBlock('Ausgaben', 'katAus'), katBlock('Einnahmen', 'katEin'))),
+    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Daten & Konto')),
+      h('div', { class: 'einst' },
+        h('p', null, S.speicher.name === 'drive'
+          ? 'Deine Daten liegen in Google Drive im Ordner „Finanzbuch“ (Datei finanzbuch-daten.json + Ordner Belege).'
+          : 'Demo-Modus: Die Daten liegen nur in diesem Browser und sind nicht gesichert.'),
+        h('div', { class: 'reihe' },
+          h('button', { class: 'btn zweit', onclick: csvExport }, 'Als Tabelle exportieren (CSV)'),
+          h('button', { class: 'btn zweit', onclick: jsonExport }, 'Sicherung herunterladen'),
+          S.speicher.name === 'demo'
+            ? h('button', { class: 'btn gefahr', onclick: async () => { if (confirm('Alle Demo-Daten löschen und neu beginnen?')) { await DemoSpeicher.zuruecksetzen(); belegCache.clear(); S.daten = migrieren(await DemoSpeicher.laden()); await DemoSpeicher.speichern(S.daten); zeichnen(); toast('Demo zurückgesetzt'); } } }, 'Demo zurücksetzen')
+            : null,
+          h('button', { class: 'btn', onclick: () => { if (S.speicher.name === 'drive') Google.abmelden(); localStorage.removeItem('finanzbuch-modus'); S.speicher = null; S.daten = null; belegCache.clear(); startBild(); } }, S.speicher.name === 'drive' ? 'Abmelden' : 'Demo beenden')))));
+}
+function herunterladen(blob, name) {
+  const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+function csvExport() {
+  const zelle = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+  const zahl = n => String(n).replace('.', ',');
+  const zeilen = [['Datum', 'Art', 'Beschreibung', 'Kategorie', 'Betrag', 'Währung', 'Kurs', 'Betrag in EUR', 'Beleg']];
+  [...S.daten.eintraege].sort((a, b) => a.datum.localeCompare(b.datum)).forEach(e =>
+    zeilen.push([e.datum.split('-').reverse().join('.'), e.typ === 'ein' ? 'Einnahme' : 'Ausgabe', e.beschreibung, e.kategorie, zahl(e.betrag), e.waehrung, e.waehrung === 'RSD' ? zahl(e.kurs) : '', zahl(inEur(e)), e.beleg ? e.beleg.name : '']));
+  herunterladen(new Blob(['﻿' + zeilen.map(z => z.map(zelle).join(';')).join('\r\n')], { type: 'text/csv' }), `finanzbuch-${heute()}.csv`);
+}
+function jsonExport() { herunterladen(new Blob([JSON.stringify(S.daten, null, 2)], { type: 'application/json' }), `finanzbuch-sicherung-${heute()}.json`); }
+
+/* ================= Fenster ================= */
+function fenster(inhalt, klasse = 'fenster') {
+  const schleier = h('div', { class: 'schleier' });
+  const box = h('div', { class: klasse, role: 'dialog', 'aria-modal': 'true' }, inhalt);
+  const zu = () => { schleier.remove(); document.removeEventListener('keydown', esc); };
+  const esc = ev => { if (ev.key === 'Escape') zu(); };
+  schleier.addEventListener('mousedown', ev => { if (ev.target === schleier) zu(); });
+  document.addEventListener('keydown', esc);
+  schleier.append(box); document.body.append(schleier);
+  return zu;
+}
+
+function neuVerbindenFenster() {
+  return new Promise((res, rej) => {
+    let zu;
+    const knopf = h('button', { class: 'btn', onclick: async () => { try { await Google.anmelden(); zu(); res(); } catch (e) { toast('Verbinden fehlgeschlagen'); } } }, 'Neu verbinden');
+    zu = fenster([h('h2', null, 'Kurz neu verbinden'), h('p', null, 'Aus Sicherheitsgründen läuft die Verbindung zu Google Drive nach einer Stunde ab.'), h('div', { class: 'fenster-fuss' }, h('button', { class: 'btn zweit', onclick: () => { zu(); rej(new Error('nicht verbunden')); } }, 'Abbrechen'), knopf)]);
+  });
+}
+
+/* ---------- Eintrag-Formular ---------- */
+function formular(eintrag, opt = {}) {
+  const E = S.daten.einstellungen;
+  const neu = !eintrag;
+  const v = opt.vorlage;
+  const istAktMonat = S.jahr === jetzt.getFullYear() && S.monat === jetzt.getMonth();
+  const startDatum = eintrag ? eintrag.datum : (istAktMonat ? heute() : monatsKey(S.jahr, S.monat) + '-01');
+  let typ = eintrag ? eintrag.typ : (v ? v.typ : 'aus');
+  let waehrung = eintrag ? eintrag.waehrung : (v ? v.waehrung : 'EUR');
+  let beleg = eintrag ? eintrag.beleg || null : null;
+  let neueDatei = null; let belegEntfernt = false;
+
+  const datumIn = h('input', { type: 'date', value: startDatum, required: true });
+  const beschrIn = h('input', { type: 'text', value: eintrag ? eintrag.beschreibung : (v ? v.name : ''), placeholder: 'z. B. Lidl, Strom November …', maxlength: 120 });
+  const katSel = h('select');
+  const betragIn = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0,00', value: eintrag ? zahlFmt.format(eintrag.betrag) : (v && v.betrag ? zahlFmt.format(v.betrag) : '') });
+  const umrechnung = h('div', { class: 'umrechnung' });
+  const typBtns = {}; const wBtns = {};
+
+  const katFuellen = () => {
+    const liste = typ === 'ein' ? E.katEin : E.katAus;
+    const aktuell = eintrag ? eintrag.kategorie : (v ? v.kategorie : null);
+    const opts = [...liste]; if (aktuell && !opts.includes(aktuell) && eintrag && eintrag.typ === typ) opts.push(aktuell);
+    katSel.replaceChildren(...opts.map(k => h('option', { value: k, selected: k === aktuell }, k)));
+  };
+  const umrechnen = () => {
+    const b = parseBetrag(betragIn.value);
+    const kurs = eintrag && eintrag.waehrung === 'RSD' ? eintrag.kurs : E.kurs;
+    umrechnung.textContent = waehrung === 'RSD' && b > 0 ? `= ${eur(b / kurs)} (Kurs 1 € = ${zahlFmt.format(kurs)} RSD)` : '';
+  };
+  const setTyp = t => { typ = t; Object.entries(typBtns).forEach(([k, b]) => b.classList.toggle('aktiv', k === t)); katFuellen(); };
+  const setW = w => { waehrung = w; Object.entries(wBtns).forEach(([k, b]) => b.classList.toggle('aktiv', k === w)); umrechnen(); };
+  typBtns.aus = h('button', { type: 'button', onclick: () => setTyp('aus') }, 'Ausgabe');
+  typBtns.ein = h('button', { type: 'button', onclick: () => setTyp('ein') }, 'Einnahme');
+  wBtns.EUR = h('button', { type: 'button', onclick: () => setW('EUR') }, '€');
+  wBtns.RSD = h('button', { type: 'button', onclick: () => setW('RSD') }, 'RSD');
+  betragIn.addEventListener('input', umrechnen);
+
+  // Beleg
+  const dateiIn = h('input', { type: 'file', accept: 'image/*,application/pdf', class: 'versteckt' });
+  const belegBox = h('div', { class: 'beleg-box' });
+  const belegZeichnen = () => {
+    belegBox.replaceChildren();
+    if (neueDatei) {
+      const vorschau = neueDatei.type.startsWith('image/') ? h('img', { src: URL.createObjectURL(neueDatei), alt: 'Vorschau' }) : h('span', null, '📄');
+      belegBox.append(vorschau, h('span', { class: 'name' }, neueDatei.name + ' (wird beim Speichern hochgeladen)'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => { neueDatei = null; dateiIn.value = ''; belegZeichnen(); } }, 'Weg'));
+    } else if (beleg && !belegEntfernt) {
+      belegBox.append(h('span', null, '📎'), h('span', { class: 'name' }, beleg.name),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => belegZeigen(beleg) }, 'Ansehen'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => dateiIn.click() }, 'Ersetzen'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => { belegEntfernt = true; belegZeichnen(); } }, 'Entfernen'));
+    } else {
+      belegBox.append(h('span', { class: 'name' }, 'Kein Beleg. Foto oder PDF anhängen (optional).'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => dateiIn.click() }, '📷 Beleg anhängen'));
+    }
+  };
+  dateiIn.addEventListener('change', () => { if (dateiIn.files[0]) { neueDatei = dateiIn.files[0]; belegZeichnen(); } });
+
+  const speichernBtn = h('button', { class: 'btn', type: 'submit' }, 'Speichern');
+  const form = h('form', { class: 'formular', onsubmit: async ev => {
+    ev.preventDefault();
+    const betrag = parseBetrag(betragIn.value);
+    if (!(betrag > 0)) { toast('Bitte einen Betrag eingeben'); betragIn.focus(); return; }
+    if (!datumIn.value) { toast('Bitte ein Datum wählen'); return; }
+    speichernBtn.disabled = true; speichernBtn.textContent = 'Speichert …';
+    try {
+      const ziel = eintrag || { id: uid(), erstellt: Date.now() };
+      const alterKurs = eintrag && eintrag.waehrung === 'RSD' ? eintrag.kurs : null;
+      Object.assign(ziel, { datum: datumIn.value, typ, beschreibung: beschrIn.value.trim(), kategorie: katSel.value, betrag: rund2(betrag), waehrung, kurs: waehrung === 'RSD' ? (alterKurs || E.kurs) : 1 });
+      if (v) ziel.vorlageId = v.id;
+      if ((belegEntfernt || neueDatei) && beleg) { S.speicher.belegLoeschen(beleg.id).catch(() => {}); belegCache.delete(beleg.id); delete ziel.beleg; }
+      if (neueDatei) {
+        const blob = await bildVerkleinern(neueDatei);
+        const endung = blob.type === 'image/jpeg' ? '.jpg' : (neueDatei.name.match(/\.[a-z0-9]+$/i) || [''])[0];
+        const name = `${ziel.datum}_${(ziel.beschreibung || ziel.kategorie).replace(/[^\wäöüÄÖÜßčćšžđČĆŠŽĐ -]/g, '').slice(0, 40).trim()}${endung}`;
+        ziel.beleg = await S.speicher.belegAblegen(blob, name);
+      }
+      if (neu) S.daten.eintraege.push(ziel);
+      await speichern();
+      zu(); zeichnen(); toast(neu ? 'Eingetragen' : 'Geändert');
+    } catch (err) {
+      toast('Fehler: ' + err.message, 5000); speichernBtn.disabled = false; speichernBtn.textContent = 'Speichern';
+    }
+  } },
+    h('div', { class: 'umschalter', style: 'justify-self:start' }, typBtns.aus, typBtns.ein),
+    h('div', { class: 'zwei' },
+      h('div', { class: 'feld' }, h('label', null, 'Datum'), datumIn),
+      h('div', { class: 'feld' }, h('label', null, 'Kategorie'), katSel)),
+    h('div', { class: 'feld' }, h('label', null, 'Beschreibung'), beschrIn),
+    h('div', { class: 'feld' }, h('label', null, 'Betrag'),
+      h('div', { class: 'betrag-feld' }, betragIn, h('div', { class: 'umschalter' }, wBtns.EUR, wBtns.RSD)), umrechnung),
+    h('div', { class: 'feld' }, h('label', null, 'Beleg'), belegBox, dateiIn),
+    h('div', { class: 'fenster-fuss' },
+      !neu ? h('button', { type: 'button', class: 'btn gefahr', onclick: async () => {
+        if (!confirm('Diesen Eintrag löschen?' + (beleg ? ' Der Beleg kommt in den Papierkorb.' : ''))) return;
+        S.daten.eintraege = S.daten.eintraege.filter(x => x !== eintrag);
+        if (beleg) S.speicher.belegLoeschen(beleg.id).catch(() => {});
+        await speichern(); zu(); zeichnen(); toast('Gelöscht');
+      } }, 'Löschen') : null,
+      h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), speichernBtn)));
+
+  setTyp(typ); setW(waehrung); belegZeichnen();
+  const zu = fenster([h('h2', null, neu ? (v ? v.name + ' eintragen' : 'Neuer Eintrag') : 'Eintrag ändern'), form]);
+  setTimeout(() => (v || eintrag ? betragIn : beschrIn).focus(), 50);
+}
+
+/* ---------- Fixkosten-Vorlage ---------- */
+function vorlageFormular(v) {
+  const E = S.daten.einstellungen;
+  let typ = v ? v.typ : 'aus';
+  const name = h('input', { type: 'text', value: v ? v.name : '', placeholder: 'z. B. Strom, Miete, Haupteinnahme' });
+  const kat = h('select');
+  const betrag = h('input', { type: 'text', inputmode: 'decimal', value: v && v.betrag ? zahlFmt.format(v.betrag) : '', placeholder: 'leer = jeden Monat neu' });
+  const waehr = h('select', null, h('option', { value: 'EUR', selected: v && v.waehrung === 'EUR' }, '€'), h('option', { value: 'RSD', selected: !v || v.waehrung === 'RSD' }, 'RSD'));
+  const tb = {};
+  const setTyp = t => { typ = t; Object.entries(tb).forEach(([k, b]) => b.classList.toggle('aktiv', k === t)); const l = t === 'ein' ? E.katEin : E.katAus; kat.replaceChildren(...l.map(k => h('option', { value: k, selected: v && v.kategorie === k }, k))); };
+  tb.aus = h('button', { type: 'button', onclick: () => setTyp('aus') }, 'Ausgabe');
+  tb.ein = h('button', { type: 'button', onclick: () => setTyp('ein') }, 'Einnahme');
+  setTyp(typ);
+  const zu = fenster([h('h2', null, v ? 'Posten ändern' : 'Neuer regelmäßiger Posten'),
+    h('form', { class: 'formular', onsubmit: ev => {
+      ev.preventDefault();
+      if (!name.value.trim()) return toast('Bitte einen Namen eingeben');
+      const b = parseBetrag(betrag.value);
+      const daten = { typ, name: name.value.trim(), kategorie: kat.value, betrag: b > 0 ? rund2(b) : null, waehrung: waehr.value };
+      if (v) Object.assign(v, daten); else E.vorlagen.push({ id: uid(), ...daten });
+      speichern(); zu(); zeichnen();
+    } },
+      h('div', { class: 'umschalter', style: 'justify-self:start' }, tb.aus, tb.ein),
+      h('div', { class: 'feld' }, h('label', null, 'Name'), name),
+      h('div', { class: 'feld' }, h('label', null, 'Kategorie'), kat),
+      h('div', { class: 'feld' }, h('label', null, 'Fester Betrag (optional)'), h('div', { class: 'betrag-feld' }, betrag, waehr)),
+      h('div', { class: 'fenster-fuss' }, h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), h('button', { class: 'btn', type: 'submit' }, 'Speichern'))))]);
+}
+
+/* ---------- Beleg ansehen ---------- */
+async function belegZeigen(b) {
+  const inhalt = h('div', { class: 'inhalt' }, h('span', { style: 'color:var(--sand)' }, 'Beleg wird geladen …'));
+  const zu = fenster([h('div', { class: 'leiste' }, h('span', null, '📎 ' + b.name),
+    h('div', { class: 'reihe' },
+      h('button', { class: 'klein-btn', style: 'border-color:var(--sand);color:var(--sand)', onclick: async () => { const blob = belegCache.get(b.id); if (blob) herunterladen(blob, b.name); } }, 'Speichern'),
+      h('button', { class: 'klein-btn', style: 'border-color:var(--sand);color:var(--sand)', onclick: () => zu() }, 'Schließen'))), inhalt], 'beleg-ansicht');
+  try {
+    let blob = belegCache.get(b.id);
+    if (!blob) { blob = await S.speicher.belegHolen(b.id); if (!blob) throw new Error('nicht gefunden'); belegCache.set(b.id, blob); }
+    const url = URL.createObjectURL(blob);
+    const mime = blob.type || b.mime || '';
+    inhalt.replaceChildren(mime.startsWith('image/') ? h('img', { src: url, alt: b.name })
+      : mime === 'application/pdf' ? h('iframe', { src: url, title: b.name })
+        : h('button', { class: 'btn', onclick: () => herunterladen(blob, b.name) }, 'Datei herunterladen'));
+  } catch (e) { inhalt.replaceChildren(h('span', { style: 'color:var(--sand)' }, 'Beleg konnte nicht geladen werden: ' + e.message)); }
+}
+
+// Fotos vor dem Hochladen verkleinern (spart Platz, bleibt gut lesbar)
+async function bildVerkleinern(datei) {
+  if (!datei.type.startsWith('image/') || datei.type === 'image/gif') return datei;
+  try {
+    const bmp = await createImageBitmap(datei);
+    const max = 2000; const f = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    if (f === 1 && datei.size < 900000) return datei;
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * f); c.height = Math.round(bmp.height * f);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise(r => c.toBlob(b => r(b || datei), 'image/jpeg', 0.85));
+  } catch { return datei; }
+}
+
+/* ================= Los geht's ================= */
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+startBild();
