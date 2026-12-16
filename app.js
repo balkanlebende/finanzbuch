@@ -299,6 +299,7 @@ function migrieren(d) {
   d.einstellungen = { ...std.einstellungen, ...(d.einstellungen || {}) };
   d.eintraege = d.eintraege || [];
   d.serien = d.serien || [];
+  d.garantien = d.garantien || [];
   return d;
 }
 
@@ -335,7 +336,8 @@ async function datenBereit() {
 /* ================= Haupt-Rahmen ================= */
 function zeichnen() {
   const app = document.getElementById('app'); app.replaceChildren();
-  const reiter = [['monat', 'Monat'], ['jahr', 'Jahr'], ['statistik', 'Statistik'], ['einstellungen', 'Einstellungen']];
+  const reiter = [['monat', 'Monat'], ['jahr', 'Jahr'], ['statistik', 'Statistik'], ['garantien', 'Garantien'], ['einstellungen', 'Einstellungen']];
+  const bald = garantienBald();
   app.append(
     h('header', { class: 'kopf' },
       h('div', { class: 'kopf-zeile' },
@@ -344,9 +346,11 @@ function zeichnen() {
           S.speicher.name === 'demo' ? h('span', { class: 'badge' }, 'DEMO') : null,
           h('span', { id: 'speicherstatus' }))),
       h('nav', { class: 'reiter' }, reiter.map(([k, t]) =>
-        h('button', { class: S.ansicht === k ? 'aktiv' : '', onclick: () => { S.ansicht = k; zeichnen(); window.scrollTo(0, 0); } }, t)))),
-    h('main', null, ({ monat: monatAnsicht, jahr: jahrAnsicht, statistik: statistikAnsicht, einstellungen: einstellungenAnsicht })[S.ansicht]()),
-    S.ansicht !== 'einstellungen' ? h('button', { class: 'plus', title: 'Neuer Eintrag', 'aria-label': 'Neuer Eintrag', onclick: () => formular() }, '+') : null
+        h('button', { class: S.ansicht === k ? 'aktiv' : '', onclick: () => { S.ansicht = k; zeichnen(); window.scrollTo(0, 0); } },
+          k === 'einstellungen' ? [h('span', { class: 'lang' }, t), h('span', { class: 'kurz', 'aria-hidden': 'true' }, '⚙')] : t,
+          k === 'garantien' && bald ? h('span', { class: 'zaehler', title: bald + ' Garantie(n) laufen bald ab' }, String(bald)) : null)))),
+    h('main', null, ({ monat: monatAnsicht, jahr: jahrAnsicht, statistik: statistikAnsicht, garantien: garantienAnsicht, einstellungen: einstellungenAnsicht })[S.ansicht]()),
+    S.ansicht !== 'einstellungen' ? h('button', { class: 'plus', title: S.ansicht === 'garantien' ? 'Neue Garantie' : 'Neuer Eintrag', 'aria-label': S.ansicht === 'garantien' ? 'Neue Garantie' : 'Neuer Eintrag', onclick: () => S.ansicht === 'garantien' ? garantieFormular() : formular() }, '+') : null
   );
   statusZeigen();
 }
@@ -689,7 +693,7 @@ function formular(eintrag, opt = {}) {
         const se = { id: uid(), typ, beschreibung: ziel.beschreibung, kategorie: ziel.kategorie, betrag: ziel.betrag, waehrung, intervall, start: ziel.datum, ende: null, ausgelassen: [] };
         S.daten.serien.push(se); ziel.serieId = se.id;
       }
-      if ((belegEntfernt || neueDatei) && beleg) { S.speicher.belegLoeschen(beleg.id).catch(() => {}); belegCache.delete(beleg.id); delete ziel.beleg; }
+      if ((belegEntfernt || neueDatei) && beleg) { belegWegwerfen(beleg); belegCache.delete(beleg.id); delete ziel.beleg; }
       if (neueDatei) {
         const blob = await bildVerkleinern(neueDatei);
         const endung = blob.type === 'image/jpeg' ? '.jpg' : (neueDatei.name.match(/\.[a-z0-9]+$/i) || [''])[0];
@@ -719,7 +723,7 @@ function formular(eintrag, opt = {}) {
         S.daten.eintraege = S.daten.eintraege.filter(x => x !== eintrag);
         // Gelöschter Serien-Monat soll nicht automatisch wiederkommen
         if (serie) (serie.ausgelassen = serie.ausgelassen || []).push(eintrag.datum);
-        if (beleg) S.speicher.belegLoeschen(beleg.id).catch(() => {});
+        if (beleg) belegWegwerfen(beleg);
         await speichern(); zu(); zeichnen(); toast('Gelöscht');
       } }, 'Löschen') : null,
       h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), speichernBtn)));
@@ -810,6 +814,159 @@ async function bildVerkleinern(datei) {
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
     return await new Promise(r => c.toBlob(b => r(b || datei), 'image/jpeg', 0.85));
   } catch { return datei; }
+}
+
+/* ================= Garantien ================= */
+// Ein Beleg wird nur weggeworfen, wenn ihn kein Eintrag und keine Garantie mehr braucht
+function belegWegwerfen(b, ausser) {
+  const genutzt = S.daten.eintraege.some(e => e !== ausser && e.beleg && e.beleg.id === b.id)
+    || S.daten.garantien.some(g => g !== ausser && (g.belege || []).some(x => x.id === b.id));
+  if (!genutzt) { S.speicher.belegLoeschen(b.id).catch(() => {}); belegCache.delete(b.id); }
+}
+function garantieEnde(g) { return g.bis || datumPlusMonate(g.kaufdatum, g.monate || 24); }
+function tageBis(datum) { const [j, m, t] = datum.split('-').map(Number); return Math.round((new Date(j, m - 1, t) - new Date(jetzt.getFullYear(), jetzt.getMonth(), jetzt.getDate())) / 86400000); }
+function garantienBald() { return S.daten ? S.daten.garantien.filter(g => { const t = tageBis(garantieEnde(g)); return t >= 0 && t <= 60; }).length : 0; }
+const deDatum = d => d.split('-').reverse().join('.');
+function restText(tage) {
+  if (tage < 0) return 'abgelaufen';
+  if (tage === 0) return 'läuft heute ab';
+  if (tage <= 60) return `noch ${tage} Tag${tage === 1 ? '' : 'e'}`;
+  const monate = Math.floor(tage / 30.44);
+  return monate >= 24 ? `noch ${Math.floor(monate / 12)} Jahre` : `noch ${monate} Monate`;
+}
+
+function garantienAnsicht() {
+  const st = S.garantieSuche || '';
+  const passt = g => !st || [g.name, g.haendler, g.notiz, g.seriennummer].some(x => (x || '').toLowerCase().includes(st.toLowerCase()));
+  const liste = S.daten.garantien.filter(passt).map(g => ({ g, ende: garantieEnde(g), tage: tageBis(garantieEnde(g)) }));
+  const aktiv = liste.filter(x => x.tage >= 0).sort((a, b) => a.tage - b.tage);
+  const abgelaufen = liste.filter(x => x.tage < 0).sort((a, b) => b.ende.localeCompare(a.ende));
+  const suche = h('input', { type: 'text', placeholder: 'Suchen: Gerät, Geschäft, Seriennummer …', value: st, style: 'width:100%' });
+  suche.addEventListener('input', () => { S.garantieSuche = suche.value; const pos = suche.selectionStart; zeichnen(); const neu = document.querySelector('.garantie-suche input'); neu.focus(); neu.setSelectionRange(pos, pos); });
+  const karte = ({ g, ende, tage }) => h('div', { class: 'garantie' + (tage < 0 ? ' vorbei' : tage <= 60 ? ' bald' : ''), role: 'button', tabindex: 0, onclick: () => garantieFormular(g), onkeydown: ev => { if (ev.key === 'Enter') garantieFormular(g); } },
+    h('div', { class: 'garantie-kopf' },
+      h('div', { class: 'text' }, h('div', { class: 'beschr' }, g.name), h('div', { class: 'kat' }, [g.haendler, 'gekauft ' + deDatum(g.kaufdatum), g.preis ? (g.waehrung === 'RSD' ? rsd(g.preis) : eur(g.preis)) : null].filter(Boolean).join(' · '))),
+      h('div', { class: 'garantie-status' }, h('span', { class: 'pille' }, restText(tage)), h('div', { class: 'kat' }, 'bis ' + deDatum(ende)))),
+    (g.belege || []).length ? h('div', { class: 'garantie-belege' }, g.belege.map((b, i) =>
+      h('button', { class: 'klein-btn', title: b.name, onclick: ev => { ev.stopPropagation(); belegZeigen(b); } }, '📎 ' + (b.titel || (g.belege.length > 1 ? 'Beleg ' + (i + 1) : 'Beleg ansehen'))))) : h('div', { class: 'kat', style: 'margin-top:6px;color:var(--rot)' }, 'Noch kein Beleg hinterlegt'));
+  return h('div', null,
+    h('div', { class: 'nav' }, h('h2', null, 'Garantien')),
+    h('p', { class: 'hinweis-text' }, 'Rechnungen und Kassenbons für Geräte mit Garantie. Tipp: Kassenbons aus Thermopapier gleich nach dem Kauf fotografieren, sie verblassen.'),
+    S.daten.garantien.length > 3 ? h('div', { class: 'garantie-suche' }, suche) : null,
+    h('section', { class: 'abschnitt' },
+      h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Laufende Garantien'), h('span', { class: 'hinweis' }, aktiv.length ? 'zuerst die, die bald ablaufen' : '')),
+      aktiv.length ? h('div', { class: 'garantie-liste' }, aktiv.map(karte)) : h('div', { class: 'leer' }, st ? 'Nichts gefunden.' : 'Noch keine Garantie hinterlegt. Mit + legst du die erste an.')),
+    abgelaufen.length ? h('section', { class: 'abschnitt' },
+      h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Abgelaufen'), h('span', { class: 'hinweis' }, 'Belege bleiben gespeichert')),
+      h('div', { class: 'garantie-liste' }, abgelaufen.map(karte))) : null);
+}
+
+function garantieFormular(g) {
+  const E = S.daten.einstellungen;
+  const neu = !g;
+  let belege = g ? [...(g.belege || [])] : [];
+  const neueDateien = []; const entfernt = [];
+  const name = h('input', { type: 'text', value: g ? g.name : '', placeholder: 'z. B. Waschmaschine Gorenje, Handy, Kamera …', maxlength: 120 });
+  const haendler = h('input', { type: 'text', value: g ? g.haendler || '' : '', placeholder: 'z. B. Gigatron, Tehnomanija, Amazon …', maxlength: 80 });
+  const kauf = h('input', { type: 'date', value: g ? g.kaufdatum : heute(), required: true });
+  // Ablaufdatum immer sichtbar; Schnellknöpfe rechnen es vom Kaufdatum aus
+  const bisIn = h('input', { type: 'date', value: g ? garantieEnde(g) : datumPlusMonate(heute(), 24), required: true });
+  const endeText = h('div', { class: 'umrechnung' });
+  const endeZeigen = () => { endeText.textContent = bisIn.value ? restText(tageBis(bisIn.value)) : ''; };
+  const schnell = h('div', { class: 'schnell' }, [[12, '1 Jahr'], [24, '2 Jahre'], [36, '3 Jahre'], [60, '5 Jahre']].map(([m, t]) =>
+    h('button', { type: 'button', class: 'klein-btn', onclick: () => { if (!kauf.value) return toast('Erst das Kaufdatum wählen'); bisIn.value = datumPlusMonate(kauf.value, m); endeZeigen(); } }, t)));
+  // Kaufdatum geändert und Garantie war ein glatter Zeitraum: Ablauf mitziehen
+  let altKauf = kauf.value;
+  kauf.addEventListener('change', () => {
+    const m = [12, 24, 36, 60].find(x => altKauf && bisIn.value === datumPlusMonate(altKauf, x));
+    if (m && kauf.value) bisIn.value = datumPlusMonate(kauf.value, m);
+    altKauf = kauf.value; endeZeigen();
+  });
+  bisIn.addEventListener('change', endeZeigen);
+  const preis = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'optional', value: g && g.preis ? zahlFmt.format(g.preis) : '' });
+  const waehr = h('select', null, h('option', { value: 'EUR', selected: !g || g.waehrung !== 'RSD' }, '€'), h('option', { value: 'RSD', selected: g && g.waehrung === 'RSD' }, 'RSD'));
+  const serien = h('input', { type: 'text', value: g ? g.seriennummer || '' : '', placeholder: 'optional, steht meist hinten auf dem Gerät', maxlength: 80 });
+  const notiz = h('input', { type: 'text', value: g ? g.notiz || '' : '', placeholder: 'optional, z. B. Garantiekarte liegt im Ordner', maxlength: 200 });
+
+  // Als Ausgabe eintragen (nur beim Anlegen)
+  const alsAusgabe = h('input', { type: 'checkbox', id: 'als-ausgabe' });
+  const ausgabeKat = h('select', null, E.katAus.map(k => h('option', { value: k, selected: k === 'Haushalt' }, k)));
+  const ausgabeBox = neu ? h('div', { class: 'feld' },
+    h('label', { class: 'check', for: 'als-ausgabe' }, alsAusgabe, ' Auch als Ausgabe ins Finanzbuch eintragen'),
+    h('div', { class: 'versteckt', id: 'ausgabe-kat' }, ausgabeKat)) : null;
+  alsAusgabe.addEventListener('change', () => ausgabeBox.querySelector('#ausgabe-kat').classList.toggle('versteckt', !alsAusgabe.checked));
+
+  // Belege (mehrere)
+  const dateiIn = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, class: 'versteckt' });
+  const belegListe = h('div', { class: 'beleg-box', style: 'flex-direction:column;align-items:stretch' });
+  const belegeZeichnen = () => {
+    belegListe.replaceChildren(
+      ...belege.map((b, i) => h('div', { class: 'reihe' }, h('span', { class: 'name' }, '📎 Beleg ' + (i + 1)),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => belegZeigen(b) }, 'Ansehen'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => { belege = belege.filter(x => x !== b); entfernt.push(b); belegeZeichnen(); } }, 'Entfernen'))),
+      ...neueDateien.map(f => h('div', { class: 'reihe' },
+        f.type.startsWith('image/') ? h('img', { src: URL.createObjectURL(f), alt: '' }) : h('span', null, '📄'),
+        h('span', { class: 'name' }, f.name + ' (wird beim Speichern hochgeladen)'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => { neueDateien.splice(neueDateien.indexOf(f), 1); belegeZeichnen(); } }, 'Weg'))),
+      h('div', { class: 'reihe' },
+        h('span', { class: 'name' }, belege.length + neueDateien.length ? 'Weitere hinzufügen (z. B. Garantiekarte):' : 'Rechnung oder Kassenbon als Foto/PDF. Auch mehrere möglich.'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => dateiIn.click() }, '📷 Beleg hinzufügen')));
+  };
+  dateiIn.addEventListener('change', () => { neueDateien.push(...dateiIn.files); dateiIn.value = ''; belegeZeichnen(); });
+
+  const speichernBtn = h('button', { class: 'btn', type: 'submit' }, 'Speichern');
+  const form = h('form', { class: 'formular', onsubmit: async ev => {
+    ev.preventDefault();
+    if (!name.value.trim()) { toast('Bitte das Gerät eintragen'); name.focus(); return; }
+    if (!kauf.value) { toast('Bitte das Kaufdatum wählen'); return; }
+    if (!bisIn.value) { toast('Bitte das Ablaufdatum der Garantie wählen'); return; }
+    const p = parseBetrag(preis.value);
+    if (neu && alsAusgabe.checked && !(p > 0)) { toast('Für die Ausgabe bitte den Preis eintragen'); preis.focus(); return; }
+    speichernBtn.disabled = true; speichernBtn.textContent = 'Speichert …';
+    try {
+      const ziel = g || { id: uid(), erstellt: Date.now() };
+      Object.assign(ziel, { name: name.value.trim(), haendler: haendler.value.trim(), kaufdatum: kauf.value,
+        monate: null, bis: bisIn.value,
+        preis: p > 0 ? rund2(p) : null, waehrung: waehr.value, seriennummer: serien.value.trim(), notiz: notiz.value.trim() });
+      for (const f of neueDateien) {
+        const blob = await bildVerkleinern(f);
+        const endung = blob.type === 'image/jpeg' ? '.jpg' : (f.name.match(/\.[a-z0-9]+$/i) || [''])[0];
+        const dname = `Garantie_${ziel.kaufdatum}_${ziel.name.replace(/[^\wäöüÄÖÜßčćšžđČĆŠŽĐ -]/g, '').slice(0, 40).trim()}_${belege.length + 1}${endung}`;
+        belege.push(await S.speicher.belegAblegen(blob, dname));
+      }
+      ziel.belege = belege;
+      if (neu) S.daten.garantien.push(ziel);
+      entfernt.forEach(b => belegWegwerfen(b));
+      if (neu && alsAusgabe.checked) {
+        S.daten.eintraege.push({ id: uid(), erstellt: Date.now(), datum: ziel.kaufdatum, typ: 'aus', beschreibung: ziel.name + (ziel.haendler ? ' (' + ziel.haendler + ')' : ''),
+          kategorie: ausgabeKat.value, betrag: ziel.preis, waehrung: ziel.waehrung, kurs: ziel.waehrung === 'RSD' ? E.kurs : 1, beleg: belege[0] || undefined, garantieId: ziel.id });
+      }
+      await speichern();
+      zu(); zeichnen(); toast(neu ? 'Garantie gespeichert' : 'Geändert');
+    } catch (err) { toast('Fehler: ' + err.message, 5000); speichernBtn.disabled = false; speichernBtn.textContent = 'Speichern'; }
+  } },
+    h('div', { class: 'feld' }, h('label', null, 'Gerät / Produkt'), name),
+    h('div', { class: 'zwei' },
+      h('div', { class: 'feld' }, h('label', null, 'Gekauft am'), kauf),
+      h('div', { class: 'feld' }, h('label', null, 'Gekauft bei'), haendler)),
+    h('div', { class: 'feld' }, h('label', null, 'Garantie bis'),
+      h('div', { class: 'betrag-feld' }, bisIn, endeText), schnell),
+    h('div', { class: 'feld' }, h('label', null, 'Belege'), belegListe, dateiIn),
+    h('div', { class: 'feld' }, h('label', null, 'Preis'), h('div', { class: 'betrag-feld' }, preis, waehr)),
+    ausgabeBox,
+    h('div', { class: 'feld' }, h('label', null, 'Seriennummer'), serien),
+    h('div', { class: 'feld' }, h('label', null, 'Notiz'), notiz),
+    h('div', { class: 'fenster-fuss' },
+      !neu ? h('button', { type: 'button', class: 'btn gefahr', onclick: async () => {
+        if (!confirm(`Garantie „${g.name}“ löschen?` + ((g.belege || []).length ? ' Die Belege kommen in den Drive-Papierkorb (außer sie hängen noch an einer Ausgabe).' : ''))) return;
+        S.daten.garantien = S.daten.garantien.filter(x => x !== g);
+        (g.belege || []).forEach(b => belegWegwerfen(b, g));
+        await speichern(); zu(); zeichnen(); toast('Gelöscht');
+      } }, 'Löschen') : null,
+      h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), speichernBtn)));
+  endeZeigen(); belegeZeichnen();
+  const zu = fenster([h('h2', null, neu ? 'Neue Garantie' : g.name), form]);
+  if (neu) setTimeout(() => name.focus(), 50);
 }
 
 /* ================= Los geht's ================= */

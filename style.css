@@ -244,3 +244,40 @@ input:focus, select:focus { outline: 2px solid var(--bronze); outline-offset: 0;
 @media (max-width: 520px) { .abschnitt-kopf .hinweis { display: none; } }
 .serie-info { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: var(--papier); border: 1px solid var(--linie); border-radius: 10px; padding: 9px 11px; }
 .serie-info span { flex: 1; min-width: 160px; }
+
+/* ---------- Garantien ---------- */
+.hinweis-text { color: var(--leise); font-size: 14px; margin: -6px 0 14px; text-align: center; }
+.garantie-suche { margin-bottom: 14px; }
+.garantie-liste { display: grid; gap: 0; }
+.garantie { padding: 12px 14px; border-top: 1px solid #EFE6D8; cursor: pointer; }
+.garantie:first-child { border-top: 0; }
+.garantie:hover { background: #F4ECDF; }
+.garantie-kopf { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.garantie .text { min-width: 0; }
+.garantie .beschr { font-weight: 600; }
+.garantie .kat { font-size: 12px; color: var(--leise); }
+.garantie-status { text-align: right; white-space: nowrap; }
+.pille { display: inline-block; border-radius: 99px; padding: 3px 10px; font-size: 12px; font-weight: 600; background: #E4E8DC; color: var(--waldgruen); }
+.garantie.bald .pille { background: #F3E3CC; color: #8a5a1c; }
+.garantie.vorbei { opacity: .65; }
+.garantie.vorbei .pille { background: #EDE3D3; color: var(--leise); }
+.garantie-belege { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.garantie-belege .klein-btn { font-weight: 500; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.beleg-box .reihe { width: 100%; }
+.check { display: flex; gap: 8px; align-items: center; text-transform: none !important; letter-spacing: 0 !important; font-size: 14px !important; color: var(--espresso) !important; cursor: pointer; }
+.check input { width: 18px; height: 18px; accent-color: var(--waldgruen); }
+.zaehler { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px; border-radius: 99px; background: var(--bronze); color: #fff; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+.reiter .kurz { display: none; }
+@media (max-width: 520px) {
+  .reiter .lang { display: none; }
+  .reiter .kurz { display: inline; font-size: 17px; }
+  .garantie-kopf { flex-direction: column; gap: 4px; }
+  .garantie-status { text-align: left; display: flex; gap: 8px; align-items: center; }
+}
+.schnell { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.schnell .klein-btn { font-weight: 500; padding: 4px 10px; }
+@media (max-width: 520px) {
+  .reiter { gap: 0; }
+  .reiter button { padding: 10px 8px 12px; font-size: 14px; }
+}
+.garantie-belege .klein-btn { white-space: nowrap; }
