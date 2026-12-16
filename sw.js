@@ -1,5 +1,5 @@
 // Service Worker: hält nur die App-Dateien bereit (keine Finanzdaten, keine Belege).
-const CACHE = 'finanzbuch-v6';
+const CACHE = 'finanzbuch-v7';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'config.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png'];
 

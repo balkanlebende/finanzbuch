@@ -59,6 +59,7 @@ function standardDaten() {
       katAus: ['Lebensmittel', 'Miete & Wohnen', 'Strom', 'Nebenkosten', 'Internet & TV', 'Mobilfunk', 'Auto & Tanken',
         'Gesundheit', 'Versicherungen', 'Haushalt', 'Kleidung', 'Freizeit & Ausflüge', 'Business & Content', 'Abos', 'Geschenke', 'Sonstiges'],
       katEin: ['Haupteinnahme', 'Sonstige Einnahmen'],
+      katUnterlagen: ['Versicherungen', 'Ausweise & Personalien', 'Wohnen', 'Auto', 'Gesundheit', 'Verträge', 'Bank & Steuern', 'Sonstiges'],
       vorlagen: [
         { id: uid(), typ: 'aus', name: 'Strom', kategorie: 'Strom', betrag: null, waehrung: 'RSD' },
         { id: uid(), typ: 'aus', name: 'Nebenkosten (Infostan)', kategorie: 'Nebenkosten', betrag: null, waehrung: 'RSD' },
@@ -300,6 +301,7 @@ function migrieren(d) {
   d.eintraege = d.eintraege || [];
   d.serien = d.serien || [];
   d.garantien = d.garantien || [];
+  d.unterlagen = d.unterlagen || [];
   return d;
 }
 
@@ -336,8 +338,8 @@ async function datenBereit() {
 /* ================= Haupt-Rahmen ================= */
 function zeichnen() {
   const app = document.getElementById('app'); app.replaceChildren();
-  const reiter = [['monat', 'Monat'], ['jahr', 'Jahr'], ['statistik', 'Statistik'], ['garantien', 'Garantien'], ['einstellungen', 'Einstellungen']];
-  const bald = garantienBald();
+  const reiter = [['monat', 'Monat'], ['jahr', 'Jahr'], ['statistik', 'Statistik'], ['garantien', 'Garantien'], ['unterlagen', 'Unterlagen'], ['einstellungen', 'Einstellungen']];
+  const bald = garantienBald(); const baldU = unterlagenBald();
   app.append(
     h('header', { class: 'kopf' },
       h('div', { class: 'kopf-zeile' },
@@ -348,9 +350,10 @@ function zeichnen() {
       h('nav', { class: 'reiter' }, reiter.map(([k, t]) =>
         h('button', { class: S.ansicht === k ? 'aktiv' : '', onclick: () => { S.ansicht = k; zeichnen(); window.scrollTo(0, 0); } },
           k === 'einstellungen' ? [h('span', { class: 'lang' }, t), h('span', { class: 'kurz', 'aria-hidden': 'true' }, '⚙')] : t,
-          k === 'garantien' && bald ? h('span', { class: 'zaehler', title: bald + ' Garantie(n) laufen bald ab' }, String(bald)) : null)))),
-    h('main', null, ({ monat: monatAnsicht, jahr: jahrAnsicht, statistik: statistikAnsicht, garantien: garantienAnsicht, einstellungen: einstellungenAnsicht })[S.ansicht]()),
-    S.ansicht !== 'einstellungen' ? h('button', { class: 'plus', title: S.ansicht === 'garantien' ? 'Neue Garantie' : 'Neuer Eintrag', 'aria-label': S.ansicht === 'garantien' ? 'Neue Garantie' : 'Neuer Eintrag', onclick: () => S.ansicht === 'garantien' ? garantieFormular() : formular() }, '+') : null
+          k === 'garantien' && bald ? h('span', { class: 'zaehler', title: bald + ' Garantie(n) laufen bald ab' }, String(bald)) : null,
+          k === 'unterlagen' && baldU ? h('span', { class: 'zaehler', title: baldU + ' Unterlage(n) laufen bald ab' }, String(baldU)) : null)))),
+    h('main', null, ({ monat: monatAnsicht, jahr: jahrAnsicht, statistik: statistikAnsicht, garantien: garantienAnsicht, unterlagen: unterlagenAnsicht, einstellungen: einstellungenAnsicht })[S.ansicht]()),
+    S.ansicht !== 'einstellungen' ? (() => { const t = { garantien: 'Neue Garantie', unterlagen: 'Neue Unterlage' }[S.ansicht] || 'Neuer Eintrag'; return h('button', { class: 'plus', title: t, 'aria-label': t, onclick: () => S.ansicht === 'garantien' ? garantieFormular() : S.ansicht === 'unterlagen' ? unterlageFormular() : formular() }, '+'); })() : null
   );
   statusZeigen();
 }
@@ -550,7 +553,7 @@ function einstellungenAnsicht() {
             : h('button', { class: 'klein-btn', onclick: async () => { if (confirm('Aus der Liste entfernen? Bisherige Einträge bleiben.')) { S.daten.serien = S.daten.serien.filter(x => x !== se); await speichern(); zeichnen(); } } }, 'Entfernen')))
           : h('p', { style: 'font-style:italic' }, 'Noch keine.'))),
     h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Kategorien')),
-      h('div', { class: 'einst' }, katBlock('Ausgaben', 'katAus'), katBlock('Einnahmen', 'katEin'))),
+      h('div', { class: 'einst' }, katBlock('Ausgaben', 'katAus'), katBlock('Einnahmen', 'katEin'), katBlock('Unterlagen', 'katUnterlagen'))),
     h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Daten & Konto')),
       h('div', { class: 'einst' },
         h('p', null, S.speicher.name === 'drive'
@@ -820,7 +823,8 @@ async function bildVerkleinern(datei) {
 // Ein Beleg wird nur weggeworfen, wenn ihn kein Eintrag und keine Garantie mehr braucht
 function belegWegwerfen(b, ausser) {
   const genutzt = S.daten.eintraege.some(e => e !== ausser && e.beleg && e.beleg.id === b.id)
-    || S.daten.garantien.some(g => g !== ausser && (g.belege || []).some(x => x.id === b.id));
+    || S.daten.garantien.some(g => g !== ausser && (g.belege || []).some(x => x.id === b.id))
+    || S.daten.unterlagen.some(u => u !== ausser && (u.belege || []).some(x => x.id === b.id));
   if (!genutzt) { S.speicher.belegLoeschen(b.id).catch(() => {}); belegCache.delete(b.id); }
 }
 function garantieEnde(g) { return g.bis || datumPlusMonate(g.kaufdatum, g.monate || 24); }
@@ -967,6 +971,112 @@ function garantieFormular(g) {
   endeZeigen(); belegeZeichnen();
   const zu = fenster([h('h2', null, neu ? 'Neue Garantie' : g.name), form]);
   if (neu) setTimeout(() => name.focus(), 50);
+}
+
+/* ================= Wichtige Unterlagen ================= */
+function unterlagenBald() { return S.daten ? S.daten.unterlagen.filter(u => u.gueltigBis && (t => t >= 0 && t <= 90)(tageBis(u.gueltigBis))).length : 0; }
+
+function unterlagenAnsicht() {
+  const E = S.daten.einstellungen;
+  const st = (S.unterlagenSuche || '').toLowerCase();
+  const passt = u => !st || [u.titel, u.kategorie, u.nummer, u.notiz, u.firma].some(x => (x || '').toLowerCase().includes(st));
+  const liste = S.daten.unterlagen.filter(passt);
+  const suche = h('input', { type: 'text', placeholder: 'Suchen: Titel, Nummer, Firma …', value: S.unterlagenSuche || '', style: 'width:100%' });
+  suche.addEventListener('input', () => { S.unterlagenSuche = suche.value; const pos = suche.selectionStart; zeichnen(); const neu = document.querySelector('.garantie-suche input'); neu.focus(); neu.setSelectionRange(pos, pos); });
+  const karte = u => {
+    const tage = u.gueltigBis ? tageBis(u.gueltigBis) : null;
+    const klasse = tage === null ? '' : tage < 0 ? ' bald' : tage <= 90 ? ' bald' : '';
+    return h('div', { class: 'garantie' + klasse, role: 'button', tabindex: 0, onclick: () => unterlageFormular(u), onkeydown: ev => { if (ev.key === 'Enter') unterlageFormular(u); } },
+      h('div', { class: 'garantie-kopf' },
+        h('div', { class: 'text' }, h('div', { class: 'beschr' }, u.titel), h('div', { class: 'kat' }, [u.firma, u.nummer ? 'Nr. ' + u.nummer : null].filter(Boolean).join(' · '))),
+        u.gueltigBis ? h('div', { class: 'garantie-status' }, h('span', { class: 'pille' }, tage < 0 ? 'abgelaufen' : restText(tage)), h('div', { class: 'kat' }, 'gültig bis ' + deDatum(u.gueltigBis))) : null),
+      u.notiz ? h('div', { class: 'kat', style: 'margin-top:4px' }, u.notiz) : null,
+      (u.belege || []).length ? h('div', { class: 'garantie-belege' }, u.belege.map((b, i) =>
+        h('button', { class: 'klein-btn', title: b.name, onclick: ev => { ev.stopPropagation(); belegZeigen(b); } }, '📎 ' + (u.belege.length > 1 ? 'Seite ' + (i + 1) : 'Ansehen'))))
+        : h('div', { class: 'kat', style: 'margin-top:6px;color:var(--rot)' }, 'Noch kein Scan hinterlegt'));
+  };
+  const kats = [...E.katUnterlagen, ...new Set(liste.map(u => u.kategorie).filter(k => !E.katUnterlagen.includes(k)))];
+  const gruppen = kats.map(k => [k, liste.filter(u => u.kategorie === k).sort((a, b) => a.titel.localeCompare(b.titel, 'de'))]).filter(([, l]) => l.length);
+  return h('div', null,
+    h('div', { class: 'nav' }, h('h2', null, 'Wichtige Unterlagen')),
+    h('p', { class: 'hinweis-text' }, 'Kopien von Policen, Ausweisen, Urkunden und Verträgen. Für den Notfall, wenn das Original weg ist.'),
+    S.daten.unterlagen.length > 5 ? h('div', { class: 'garantie-suche' }, suche) : null,
+    gruppen.length ? gruppen.map(([k, l]) => h('section', { class: 'abschnitt' },
+      h('div', { class: 'abschnitt-kopf' }, h('h3', null, k), h('span', { class: 'hinweis' }, String(l.length))),
+      h('div', { class: 'garantie-liste' }, l.map(karte))))
+      : h('section', { class: 'abschnitt' }, h('div', { class: 'leer' }, st ? 'Nichts gefunden.' : 'Noch keine Unterlagen. Mit + legst du die erste an, z. B. deine Krankenversicherung oder den Reisepass.')));
+}
+
+function unterlageFormular(u) {
+  const E = S.daten.einstellungen;
+  const neu = !u;
+  let belege = u ? [...(u.belege || [])] : [];
+  const neueDateien = []; const entfernt = [];
+  const titel = h('input', { type: 'text', value: u ? u.titel : '', placeholder: 'z. B. Reisepass, Hausratversicherung, Stammbuch …', maxlength: 120 });
+  const kat = h('select', null, [...E.katUnterlagen, ...(u && !E.katUnterlagen.includes(u.kategorie) ? [u.kategorie] : [])].map(k => h('option', { value: k, selected: u ? k === u.kategorie : k === 'Versicherungen' }, k)));
+  const firma = h('input', { type: 'text', value: u ? u.firma || '' : '', placeholder: 'optional, z. B. Allianz, Stadt …, Bank …', maxlength: 80 });
+  const nummer = h('input', { type: 'text', value: u ? u.nummer || '' : '', placeholder: 'optional: Policen-, Ausweis- oder Vertragsnummer', maxlength: 80 });
+  const bis = h('input', { type: 'date', value: u ? u.gueltigBis || '' : '' });
+  const notiz = h('input', { type: 'text', value: u ? u.notiz || '' : '', placeholder: 'optional, z. B. Original liegt im blauen Ordner', maxlength: 200 });
+
+  const dateiIn = h('input', { type: 'file', accept: 'image/*,application/pdf', multiple: true, class: 'versteckt' });
+  const belegListe = h('div', { class: 'beleg-box', style: 'flex-direction:column;align-items:stretch' });
+  const belegeZeichnen = () => {
+    belegListe.replaceChildren(
+      ...belege.map((b, i) => h('div', { class: 'reihe' }, h('span', { class: 'name' }, '📎 Seite ' + (i + 1)),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => belegZeigen(b) }, 'Ansehen'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => { belege = belege.filter(x => x !== b); entfernt.push(b); belegeZeichnen(); } }, 'Entfernen'))),
+      ...neueDateien.map(f => h('div', { class: 'reihe' },
+        f.type.startsWith('image/') ? h('img', { src: URL.createObjectURL(f), alt: '' }) : h('span', null, '📄'),
+        h('span', { class: 'name' }, f.name + ' (wird beim Speichern hochgeladen)'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => { neueDateien.splice(neueDateien.indexOf(f), 1); belegeZeichnen(); } }, 'Weg'))),
+      h('div', { class: 'reihe' },
+        h('span', { class: 'name' }, belege.length + neueDateien.length ? 'Weitere Seite hinzufügen (z. B. Rückseite):' : 'Foto oder PDF. Mehrere Seiten möglich (Vorder- und Rückseite).'),
+        h('button', { type: 'button', class: 'klein-btn', onclick: () => dateiIn.click() }, '📷 Scan hinzufügen')));
+  };
+  dateiIn.addEventListener('change', () => { neueDateien.push(...dateiIn.files); dateiIn.value = ''; belegeZeichnen(); });
+
+  const speichernBtn = h('button', { class: 'btn', type: 'submit' }, 'Speichern');
+  const form = h('form', { class: 'formular', onsubmit: async ev => {
+    ev.preventDefault();
+    if (!titel.value.trim()) { toast('Bitte einen Titel eintragen'); titel.focus(); return; }
+    speichernBtn.disabled = true; speichernBtn.textContent = 'Speichert …';
+    try {
+      const ziel = u || { id: uid(), erstellt: Date.now() };
+      Object.assign(ziel, { titel: titel.value.trim(), kategorie: kat.value, firma: firma.value.trim(), nummer: nummer.value.trim(), gueltigBis: bis.value || null, notiz: notiz.value.trim() });
+      for (const f of neueDateien) {
+        const blob = await bildVerkleinern(f);
+        const endung = blob.type === 'image/jpeg' ? '.jpg' : (f.name.match(/\.[a-z0-9]+$/i) || [''])[0];
+        const dname = `Unterlage_${ziel.titel.replace(/[^\wäöüÄÖÜßčćšžđČĆŠŽĐ -]/g, '').slice(0, 40).trim()}_${belege.length + 1}${endung}`;
+        belege.push(await S.speicher.belegAblegen(blob, dname));
+      }
+      ziel.belege = belege;
+      if (neu) S.daten.unterlagen.push(ziel);
+      entfernt.forEach(b => belegWegwerfen(b));
+      await speichern();
+      zu(); zeichnen(); toast(neu ? 'Gespeichert' : 'Geändert');
+    } catch (err) { toast('Fehler: ' + err.message, 5000); speichernBtn.disabled = false; speichernBtn.textContent = 'Speichern'; }
+  } },
+    h('div', { class: 'feld' }, h('label', null, 'Titel'), titel),
+    h('div', { class: 'feld' }, h('label', null, 'Kategorie'), kat),
+    h('div', { class: 'feld' }, h('label', null, 'Scans'), belegListe, dateiIn),
+    h('div', { class: 'zwei' },
+      h('div', { class: 'feld' }, h('label', null, 'Firma / Behörde'), firma),
+      h('div', { class: 'feld' }, h('label', null, 'Gültig bis'), bis)),
+    h('div', { class: 'feld' }, h('label', null, 'Nummer'), nummer),
+    h('div', { class: 'feld' }, h('label', null, 'Notiz'), notiz),
+    h('p', { class: 'umrechnung' }, '„Gültig bis“ z. B. beim Pass: 90 Tage vorher wird er orange markiert.'),
+    h('div', { class: 'fenster-fuss' },
+      !neu ? h('button', { type: 'button', class: 'btn gefahr', onclick: async () => {
+        if (!confirm(`„${u.titel}“ löschen?` + ((u.belege || []).length ? ' Die Scans kommen in den Drive-Papierkorb.' : ''))) return;
+        S.daten.unterlagen = S.daten.unterlagen.filter(x => x !== u);
+        (u.belege || []).forEach(b => belegWegwerfen(b, u));
+        await speichern(); zu(); zeichnen(); toast('Gelöscht');
+      } }, 'Löschen') : null,
+      h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), speichernBtn)));
+  belegeZeichnen();
+  const zu = fenster([h('h2', null, neu ? 'Neue Unterlage' : u.titel), form]);
+  if (neu) setTimeout(() => titel.focus(), 50);
 }
 
 /* ================= Los geht's ================= */

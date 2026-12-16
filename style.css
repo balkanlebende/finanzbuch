@@ -281,3 +281,8 @@ input:focus, select:focus { outline: 2px solid var(--bronze); outline-offset: 0;
   .reiter button { padding: 10px 8px 12px; font-size: 14px; }
 }
 .garantie-belege .klein-btn { white-space: nowrap; }
+@media (max-width: 520px) {
+  .reiter { justify-content: space-between; }
+  .reiter button { padding: 10px 3px 12px; font-size: 13px; letter-spacing: -.1px; }
+  .zaehler { margin-left: 3px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; }
+}
