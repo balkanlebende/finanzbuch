@@ -801,9 +801,39 @@ async function belegZeigen(b) {
     const url = URL.createObjectURL(blob);
     const mime = blob.type || b.mime || '';
     inhalt.replaceChildren(mime.startsWith('image/') ? h('img', { src: url, alt: b.name })
-      : mime === 'application/pdf' ? h('iframe', { src: url, title: b.name })
+      : mime === 'application/pdf' ? h('span', { style: 'color:var(--sand)' }, 'PDF wird angezeigt …')
         : h('button', { class: 'btn', onclick: () => herunterladen(blob, b.name) }, 'Datei herunterladen'));
+    if (mime === 'application/pdf') await pdfZeigen(blob, inhalt);
   } catch (e) { inhalt.replaceChildren(h('span', { style: 'color:var(--sand)' }, 'Beleg konnte nicht geladen werden: ' + e.message)); }
+}
+
+// PDFs selbst zeichnen (pdf.js), weil Chrome auf Android PDFs im eingebetteten Fenster nicht anzeigt
+let pdfjsLaden = null;
+function pdfjsHolen() {
+  if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+  if (!pdfjsLaden) pdfjsLaden = new Promise((ok, fehler) => {
+    const s = document.createElement('script'); s.src = 'lib/pdf.min.js';
+    s.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js'; ok(window.pdfjsLib); };
+    s.onerror = () => { pdfjsLaden = null; fehler(new Error('PDF-Anzeige konnte nicht geladen werden')); };
+    document.head.append(s);
+  });
+  return pdfjsLaden;
+}
+async function pdfZeigen(blob, inhalt) {
+  const pdfjs = await pdfjsHolen();
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported: false }).promise;
+  const seiten = h('div', { class: 'pdf-seiten' });
+  inhalt.replaceChildren(seiten);
+  const breite = Math.max(200, seiten.clientWidth || inhalt.clientWidth - 16);
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const seite = await pdf.getPage(i);
+    const v = seite.getViewport({ scale: breite / seite.getViewport({ scale: 1 }).width * dpr });
+    const c = h('canvas', { class: 'pdf-seite' });
+    c.width = Math.floor(v.width); c.height = Math.floor(v.height);
+    seiten.append(c);
+    await seite.render({ canvasContext: c.getContext('2d'), viewport: v }).promise;
+  }
 }
 
 // Fotos vor dem Hochladen verkleinern (spart Platz, bleibt gut lesbar)
