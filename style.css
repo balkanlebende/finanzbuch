@@ -291,3 +291,8 @@ input:focus, select:focus { outline: 2px solid var(--bronze); outline-offset: 0;
 .einst .neuigkeit { margin-bottom: 10px; }
 .einst .neuigkeit ul { margin: 4px 0 0; padding-left: 20px; }
 .einst .neuigkeit li { margin: 2px 0; }
+.klapp > summary { cursor: pointer; list-style: none; }
+.klapp > summary::-webkit-details-marker { display: none; }
+.klapp > summary h3::before { content: '▸ '; display: inline-block; width: 1em; transition: transform .2s; }
+.klapp[open] > summary h3::before { content: '▾ '; }
+.klapp:not([open]) > summary { border-bottom: 0; padding-bottom: 12px; }

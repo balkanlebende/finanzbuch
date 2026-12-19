@@ -517,6 +517,14 @@ function statistikAnsicht() {
 }
 
 /* ================= Einstellungen ================= */
+// Bereiche zum Aufklappen; geöffnete bleiben offen, auch wenn die Ansicht neu gezeichnet wird
+const offeneAbschnitte = new Set();
+function klapp(titel, inhalt, zusatz) {
+  const d = h('details', { class: 'abschnitt klapp' }, h('summary', { class: 'abschnitt-kopf' }, h('h3', null, titel), zusatz || null), inhalt);
+  d.open = offeneAbschnitte.has(titel);
+  d.addEventListener('toggle', () => { if (d.open) offeneAbschnitte.add(titel); else offeneAbschnitte.delete(titel); });
+  return d;
+}
 function einstellungenAnsicht() {
   const E = S.daten.einstellungen;
   const kursIn = h('input', { type: 'text', inputmode: 'decimal', value: zahlFmt.format(E.kurs), style: 'width:120px' });
@@ -530,12 +538,12 @@ function einstellungenAnsicht() {
       h('div', { class: 'reihe' }, neu, h('button', { class: 'btn zweit', onclick: add }, 'Hinzufügen'))];
   };
   return h('div', null,
-    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Umrechnungskurs Dinar → Euro')),
+    klapp('Umrechnungskurs Dinar → Euro',
       h('div', { class: 'einst' },
         h('p', null, 'Dinar-Beträge werden mit diesem Kurs in Euro umgerechnet. Ein neuer Kurs gilt für neue Einträge; alte Einträge behalten ihren Kurs.'),
         h('div', { class: 'reihe' }, h('span', null, '1 € ='), kursIn, h('span', null, 'RSD'),
           h('button', { class: 'btn', onclick: () => { const k = parseBetrag(kursIn.value); if (!(k > 0)) return toast('Bitte einen gültigen Kurs eingeben'); E.kurs = k; speichern(); toast('Kurs gespeichert'); } }, 'Speichern')))),
-    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Fixkosten & regelmäßige Posten')),
+    klapp('Fixkosten & regelmäßige Posten',
       h('div', { class: 'einst' },
         h('p', null, 'Diese Posten erscheinen jeden Monat unter „Noch offen“, bis du sie eingetragen hast. Ohne Betrag = Betrag jeden Monat neu (z. B. Strom).'),
         E.vorlagen.map(v => h('div', { class: 'vorlage' },
@@ -543,7 +551,7 @@ function einstellungenAnsicht() {
           h('button', { class: 'klein-btn', onclick: () => vorlageFormular(v) }, 'Ändern'),
           h('button', { class: 'klein-btn', onclick: () => { if (confirm(`„${v.name}“ entfernen? Bereits eingetragene Beträge bleiben.`)) { E.vorlagen = E.vorlagen.filter(x => x !== v); speichern(); zeichnen(); } } }, 'Entfernen'))),
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn zweit', onclick: () => vorlageFormular() }, '+ Posten hinzufügen')))),
-    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Wiederkehrende Buchungen')),
+    klapp('Wiederkehrende Buchungen',
       h('div', { class: 'einst' },
         h('p', null, 'Gleichbleibende Beträge wie Netflix oder Versicherungen. Sie werden automatisch eingetragen. Neu anlegen: beim Eintragen „Wiederholen“ wählen.'),
         S.daten.serien.length ? S.daten.serien.map(se => h('div', { class: 'vorlage' },
@@ -554,12 +562,13 @@ function einstellungenAnsicht() {
             ? h('button', { class: 'klein-btn', onclick: async () => { if (confirm(`„${se.beschreibung}“ beenden? Ab heute wird nichts mehr eingetragen, bisherige Einträge bleiben.`)) { se.ende = heute(); await speichern(); zeichnen(); } } }, 'Beenden')
             : h('button', { class: 'klein-btn', onclick: async () => { if (confirm('Aus der Liste entfernen? Bisherige Einträge bleiben.')) { S.daten.serien = S.daten.serien.filter(x => x !== se); await speichern(); zeichnen(); } } }, 'Entfernen')))
           : h('p', { style: 'font-style:italic' }, 'Noch keine.'))),
-    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Kategorien')),
+    klapp('Kategorien',
       h('div', { class: 'einst' }, katBlock('Ausgaben', 'katAus'), katBlock('Einnahmen', 'katEin'), katBlock('Unterlagen', 'katUnterlagen'))),
-    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Was ist neu?')),
+    klapp('Was ist neu?',
       h('div', { class: 'einst' }, NEUIGKEITEN.map(n => h('div', { class: 'neuigkeit' },
         h('div', { class: 'kat' }, n.datum.split('-').reverse().join('.')),
-        h('ul', null, n.punkte.map(t => h('li', null, t))))))),
+        h('ul', null, n.punkte.map(t => h('li', null, t)))))),
+      h('span', { class: 'kat' }, 'zuletzt ' + NEUIGKEITEN[0].datum.split('-').reverse().join('.'))),
     h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Daten & Konto')),
       h('div', { class: 'einst' },
         h('p', null, S.speicher.name === 'drive'
@@ -795,14 +804,15 @@ function vorlageFormular(v) {
       h('div', { class: 'fenster-fuss' }, h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), h('button', { class: 'btn', type: 'submit' }, 'Speichern'))))]);
 }
 
-const APP_VERSION = '10 (19.12.2026)';
+const APP_VERSION = '11 (19.12.2026)';
 
 // Neuigkeiten: neueste oben. Bei jeder sichtbaren Änderung hier einen Eintrag ergänzen.
 const NEUIGKEITEN = [
   { datum: '2026-12-19', punkte: [
     'PDF-Belege werden jetzt auch am Handy angezeigt.',
     'Updates kommen sofort an. Die App-Version steht unten in den Einstellungen.',
-    'Neu: „Was ist neu?“ in den Einstellungen.'] },
+    'Neu: „Was ist neu?“ in den Einstellungen.',
+    'Die Bereiche in den Einstellungen sind jetzt zum Aufklappen, damit es übersichtlich bleibt.'] },
   { datum: '2026-12-16', punkte: [
     'Neuer Reiter „Unterlagen“: wichtige Dokumente (Versicherungen, Ausweise, Verträge …) mit „gültig bis“.',
     'Neuer Reiter „Garantien“: Geräte mit Rechnung, Garantiekarte und Ablaufdatum.'] },
