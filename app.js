@@ -565,7 +565,8 @@ function einstellungenAnsicht() {
           S.speicher.name === 'demo'
             ? h('button', { class: 'btn gefahr', onclick: async () => { if (confirm('Alle Demo-Daten löschen und neu beginnen?')) { await DemoSpeicher.zuruecksetzen(); belegCache.clear(); S.daten = migrieren(await DemoSpeicher.laden()); await DemoSpeicher.speichern(S.daten); zeichnen(); toast('Demo zurückgesetzt'); } } }, 'Demo zurücksetzen')
             : null,
-          h('button', { class: 'btn', onclick: () => { if (S.speicher.name === 'drive') Google.abmelden(); localStorage.removeItem('finanzbuch-modus'); S.speicher = null; S.daten = null; belegCache.clear(); startBild(); } }, S.speicher.name === 'drive' ? 'Abmelden' : 'Demo beenden')))));
+          h('button', { class: 'btn', onclick: () => { if (S.speicher.name === 'drive') Google.abmelden(); localStorage.removeItem('finanzbuch-modus'); S.speicher = null; S.daten = null; belegCache.clear(); startBild(); } }, S.speicher.name === 'drive' ? 'Abmelden' : 'Demo beenden')),
+        h('p', { class: 'hinweis', style: 'opacity:.6;font-size:12px' }, 'App-Version ' + APP_VERSION))));
 }
 function herunterladen(blob, name) {
   const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove();
@@ -787,6 +788,8 @@ function vorlageFormular(v) {
       h('div', { class: 'feld' }, h('label', null, 'Fester Betrag (optional)'), h('div', { class: 'betrag-feld' }, betrag, waehr)),
       h('div', { class: 'fenster-fuss' }, h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), h('button', { class: 'btn', type: 'submit' }, 'Speichern'))))]);
 }
+
+const APP_VERSION = '9 (19.12.2026)';
 
 /* ---------- Beleg ansehen ---------- */
 async function belegZeigen(b) {
