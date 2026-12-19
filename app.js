@@ -283,6 +283,7 @@ async function googleStart() {
     localStorage.setItem('finanzbuch-modus', 'drive');
     await datenBereit();
     zeichnen();
+    neuigkeitHinweis();
   } catch (e) { startBild('Anmeldung nicht geklappt: ' + e.message); }
 }
 async function demoStart() {
@@ -291,6 +292,7 @@ async function demoStart() {
   await DemoSpeicher.speichern(S.daten);
   await datenBereit();
   zeichnen();
+  neuigkeitHinweis();
 }
 function ladeBild(text) {
   document.getElementById('app').replaceChildren(h('div', { class: 'start' }, h('div', { class: 'start-karte' }, h('img', { src: 'icon-192.png', alt: '' }), h('p', null, text))));
@@ -554,6 +556,10 @@ function einstellungenAnsicht() {
           : h('p', { style: 'font-style:italic' }, 'Noch keine.'))),
     h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Kategorien')),
       h('div', { class: 'einst' }, katBlock('Ausgaben', 'katAus'), katBlock('Einnahmen', 'katEin'), katBlock('Unterlagen', 'katUnterlagen'))),
+    h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Was ist neu?')),
+      h('div', { class: 'einst' }, NEUIGKEITEN.map(n => h('div', { class: 'neuigkeit' },
+        h('div', { class: 'kat' }, n.datum.split('-').reverse().join('.')),
+        h('ul', null, n.punkte.map(t => h('li', null, t))))))),
     h('section', { class: 'abschnitt' }, h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Daten & Konto')),
       h('div', { class: 'einst' },
         h('p', null, S.speicher.name === 'drive'
@@ -789,7 +795,28 @@ function vorlageFormular(v) {
       h('div', { class: 'fenster-fuss' }, h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), h('button', { class: 'btn', type: 'submit' }, 'Speichern'))))]);
 }
 
-const APP_VERSION = '9 (19.12.2026)';
+const APP_VERSION = '10 (19.12.2026)';
+
+// Neuigkeiten: neueste oben. Bei jeder sichtbaren Änderung hier einen Eintrag ergänzen.
+const NEUIGKEITEN = [
+  { datum: '2026-12-19', punkte: [
+    'PDF-Belege werden jetzt auch am Handy angezeigt.',
+    'Updates kommen sofort an. Die App-Version steht unten in den Einstellungen.',
+    'Neu: „Was ist neu?“ in den Einstellungen.'] },
+  { datum: '2026-12-16', punkte: [
+    'Neuer Reiter „Unterlagen“: wichtige Dokumente (Versicherungen, Ausweise, Verträge …) mit „gültig bis“.',
+    'Neuer Reiter „Garantien“: Geräte mit Rechnung, Garantiekarte und Ablaufdatum.'] },
+  { datum: '2026-12-15', punkte: [
+    'Wiederkehrende Buchungen: monatlich, vierteljährlich oder jährlich automatisch eintragen.',
+    'Start der App: Monat, Jahr, Statistik, Euro + Dinar, Belege als Foto oder PDF.'] },
+];
+// Nach einem Update einmal kurz zeigen, was neu ist
+function neuigkeitHinweis() {
+  const n = NEUIGKEITEN[0], schluessel = 'finanzbuch-neu-gesehen';
+  if (localStorage.getItem(schluessel) === n.datum) return;
+  localStorage.setItem(schluessel, n.datum);
+  toast('Neu: ' + n.punkte[0] + ' Mehr unter Einstellungen › Was ist neu?', 7000);
+}
 
 /* ---------- Beleg ansehen ---------- */
 async function belegZeigen(b) {
