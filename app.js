@@ -10,7 +10,9 @@ const CFG = window.FINANZBUCH_CONFIG || {};
 const eurFmt = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' });
 const zahlFmt = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 const eur = n => eurFmt.format(n || 0);
-const rsd = n => zahlFmt.format(n) + ' RSD';
+const kursFmt = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 4 });
+// Betrag in seiner eigenen Währung anzeigen
+const geld = (n, code) => !code || code === 'EUR' ? eur(n) : zahlFmt.format(n) + ' ' + code;
 const pad = n => String(n).padStart(2, '0');
 const heute = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 const monatsKey = (j, m) => `${j}-${pad(m + 1)}`;
@@ -25,7 +27,10 @@ function parseBetrag(s) {
   return parseFloat(s);
 }
 function betragAnzeige(n) { return zahlFmt.format(n).replace(/\./g, ' '); }
-function inEur(e) { return e.waehrung === 'RSD' ? rund2(e.betrag / (e.kurs || 1)) : e.betrag; }
+function inEur(e) { return fremd(e.waehrung) ? rund2(e.betrag / (e.kurs || 1)) : e.betrag; }
+function fremd(code) { return !!code && code !== 'EUR'; }
+// Kurse: Punkt und Komma sind beide Dezimaltrenner (1.955 = 1,955)
+function parseKurs(s) { return parseFloat(String(s || '').trim().replace(',', '.')); }
 
 // DOM-Helfer: Text wird immer als Text gesetzt (nie als HTML) – schützt vor eingeschleustem Code.
 function h(tag, attrs, ...kids) {
@@ -306,7 +311,57 @@ function migrieren(d) {
   d.garantien = d.garantien || [];
   d.unterlagen = d.unterlagen || [];
   d.einstellungen.objekte = d.einstellungen.objekte || [];
+  d.einstellungen.waehrungen = d.einstellungen.waehrungen || [];
   return d;
+}
+
+/* ================= Währungen =================
+   Euro ist Hauptwährung, Dinar ist fest dabei (einstellungen.kurs). Weitere legt man in den Einstellungen an:
+   einstellungen.waehrungen = [{ code, kurs }], kurs = so viel ist 1 Euro wert. Jeder Eintrag merkt sich seinen Kurs. */
+const waehrungsCodes = () => ['EUR', 'RSD', ...S.daten.einstellungen.waehrungen.map(w => w.code)];
+function kursVon(code) {
+  if (!fremd(code)) return 1;
+  if (code === 'RSD') return S.daten.einstellungen.kurs;
+  const w = S.daten.einstellungen.waehrungen.find(x => x.code === code);
+  return w ? w.kurs : null;
+}
+const waehrungKurz = code => code === 'EUR' ? '€' : code;
+function waehrungName(code) { try { return new Intl.DisplayNames(['de'], { type: 'currency' }).of(code); } catch (e) { return code; } }
+// Angelegte Währungen, dazu die des Eintrags, falls sie inzwischen entfernt wurde
+function codesMit(aktuell) { const l = waehrungsCodes(); if (aktuell && !l.includes(aktuell)) l.push(aktuell); return l; }
+function waehrungSelect(aktuell) { return h('select', null, codesMit(aktuell).map(k => h('option', { value: k, selected: k === aktuell }, waehrungKurz(k)))); }
+function waehrungFormular(w) {
+  const E = S.daten.einstellungen;
+  const haeufig = ['CHF', 'BAM', 'MKD', 'ALL', 'HUF', 'RON', 'BGN', 'TRY', 'USD', 'GBP', 'CZK', 'PLN', 'SEK', 'DKK', 'NOK'];
+  let alle = []; try { alle = Intl.supportedValuesOf('currency'); } catch (e) { /* älterer Browser: nur die häufigen */ }
+  const frei = k => !waehrungsCodes().includes(k);
+  const opt = k => h('option', { value: k }, `${waehrungName(k)} (${k})`);
+  const code = w ? null : h('select', null,
+    h('optgroup', { label: 'Häufig' }, haeufig.filter(frei).map(opt)),
+    h('optgroup', { label: 'Alle' }, alle.filter(k => frei(k) && !haeufig.includes(k)).sort((a, b) => waehrungName(a).localeCompare(waehrungName(b), 'de')).map(opt)));
+  const kurs = h('input', { type: 'text', inputmode: 'decimal', value: w ? kursFmt.format(w.kurs).replace(/\./g, '') : '', placeholder: 'z. B. 0,94' });
+  const einheit = h('span', null, w ? w.code : code.value);
+  if (code) code.addEventListener('change', () => { einheit.textContent = code.value; });
+  const zu = fenster([h('h2', null, w ? waehrungName(w.code) : 'Neue Währung'),
+    h('form', { class: 'formular', onsubmit: ev => {
+      ev.preventDefault();
+      const k = parseKurs(kurs.value);
+      if (!(k > 0)) { toast('Bitte einen gültigen Kurs eingeben'); kurs.focus(); return; }
+      if (w) w.kurs = k; else E.waehrungen.push({ code: code.value, kurs: k });
+      speichern(); zu(); zeichnen();
+    } },
+      code ? h('div', { class: 'feld' }, h('label', null, 'Währung'), code) : null,
+      h('div', { class: 'feld' }, h('label', null, 'Kurs: 1 Euro ='), h('div', { class: 'betrag-feld' }, kurs, einheit),
+        h('div', { class: 'umrechnung' }, 'Den aktuellen Kurs findest du zum Beispiel, wenn du nach „1 Euro in“ und der Währung suchst. Ein neuer Kurs gilt nur für neue Einträge.')),
+      h('div', { class: 'fenster-fuss' }, h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), h('button', { class: 'btn', type: 'submit' }, 'Speichern'))))]);
+}
+function waehrungEntfernen(w) {
+  const E = S.daten.einstellungen;
+  // Laufende Buchungen brauchen den Kurs weiter
+  const nutzt = [...S.daten.serien.filter(x => !x.ende).map(x => [x.waehrung, x.beschreibung || x.kategorie]), ...E.vorlagen.map(x => [x.waehrung, x.name])].find(([k]) => k === w.code);
+  if (nutzt) return toast(`${w.code} wird noch gebraucht: „${nutzt[1]}“. Dort zuerst die Währung ändern oder die Buchung beenden.`, 6000);
+  if (!confirm(`${waehrungName(w.code)} entfernen? Bestehende Einträge behalten ihren Betrag und Kurs.`)) return;
+  E.waehrungen = E.waehrungen.filter(x => x !== w); speichern(); zeichnen();
 }
 
 /* ================= Objekte (z. B. Wohnung und Haus) =================
@@ -392,13 +447,15 @@ function serienAusfuehren() {
   const grenze = monatsKey(jetzt.getFullYear(), jetzt.getMonth()) + '-31';
   let neu = 0;
   for (const se of S.daten.serien) {
+    const kurs = kursVon(se.waehrung);
+    if (!kurs) continue; // Währung nicht (mehr) angelegt: nichts Falsches eintragen
     for (let i = 0; i < 600; i++) {
       const datum = datumPlusMonate(se.start, i * se.intervall);
       if (datum > grenze || (se.ende && datum > se.ende)) break;
       if ((se.ausgelassen || []).includes(datum)) continue;
       if (S.daten.eintraege.some(e => e.serieId === se.id && e.datum === datum)) continue;
       S.daten.eintraege.push({ id: uid(), erstellt: Date.now(), datum, typ: se.typ, beschreibung: se.beschreibung, kategorie: se.kategorie,
-        betrag: se.betrag, waehrung: se.waehrung, kurs: se.waehrung === 'RSD' ? S.daten.einstellungen.kurs : 1, serieId: se.id, ...(se.objektId ? { objektId: se.objektId } : {}) });
+        betrag: se.betrag, waehrung: se.waehrung, kurs, serieId: se.id, ...(se.objektId ? { objektId: se.objektId } : {}) });
       neu++;
     }
   }
@@ -477,7 +534,7 @@ function eintragZeile(e, mitJahr) {
     h('span', { class: 'datum' }, mitJahr ? `${t}.${m}.${j.slice(2)}` : `${t}.${m}.`),
     h('span', { class: 'text' }, h('div', { class: 'beschr' }, e.beschreibung || '–'), h('div', { class: 'kat' }, e.kategorie + (objektVon(e.objektId) ? ' · ' + objektName(e.objektId) : '') + (e.serieId ? ' · ↻ ' + serienText(e.serieId) : ''))),
     e.beleg ? h('button', { class: 'beleg-btn', title: 'Beleg ansehen', 'aria-label': 'Beleg ansehen', onclick: ev => { ev.stopPropagation(); belegZeigen(e.beleg); } }, '📎') : h('span'),
-    h('span', { class: 'betrag' }, (e.typ === 'aus' ? '− ' : '+ ') + eur(inEur(e)), e.waehrung === 'RSD' ? h('span', { class: 'orig' }, rsd(e.betrag)) : null));
+    h('span', { class: 'betrag' }, (e.typ === 'aus' ? '− ' : '+ ') + eur(inEur(e)), fremd(e.waehrung) ? h('span', { class: 'orig' }, geld(e.betrag, e.waehrung)) : null));
 }
 function serienText(id) { const se = S.daten.serien.find(x => x.id === id); return se ? INTERVALLE[se.intervall] : 'wiederkehrend'; }
 function offenAbschnitt(offen, key) {
@@ -485,7 +542,7 @@ function offenAbschnitt(offen, key) {
     h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Noch offen'), h('span', { class: 'hinweis' }, 'Fixkosten & regelmäßige Posten')),
     offen.map(v => h('div', { class: 'zeile' },
       h('span', { class: 'datum' }, '–'),
-      h('span', { class: 'text' }, h('div', { class: 'beschr' }, v.name), h('div', { class: 'kat' }, v.kategorie + (objektVon(v.objektId) ? ' · ' + objektName(v.objektId) : '') + (v.betrag ? ' · ' + (v.waehrung === 'RSD' ? rsd(v.betrag) : eur(v.betrag)) : ' · Betrag jeden Monat neu'))),
+      h('span', { class: 'text' }, h('div', { class: 'beschr' }, v.name), h('div', { class: 'kat' }, v.kategorie + (objektVon(v.objektId) ? ' · ' + objektName(v.objektId) : '') + (v.betrag ? ' · ' + geld(v.betrag, v.waehrung) : ' · Betrag jeden Monat neu'))),
       h('button', { class: 'klein-btn', onclick: () => formular(null, { vorlage: v, monatKey: key }) }, 'Eintragen'))));
 }
 
@@ -615,16 +672,21 @@ function einstellungenAnsicht() {
       h('div', { class: 'reihe' }, neu, h('button', { class: 'btn zweit', onclick: add }, 'Hinzufügen'))];
   };
   return h('div', null,
-    klapp('Umrechnungskurs Dinar → Euro',
+    klapp('Währungen & Kurse',
       h('div', { class: 'einst' },
-        h('p', null, 'Dinar-Beträge werden mit diesem Kurs in Euro umgerechnet. Ein neuer Kurs gilt für neue Einträge; alte Einträge behalten ihren Kurs.'),
+        h('p', null, 'Beträge in anderen Währungen werden mit deinem Kurs in Euro umgerechnet. Ein neuer Kurs gilt für neue Einträge; alte Einträge behalten ihren Kurs.'),
         h('div', { class: 'reihe' }, h('span', null, '1 € ='), kursIn, h('span', null, 'RSD'),
-          h('button', { class: 'btn', onclick: () => { const k = parseBetrag(kursIn.value); if (!(k > 0)) return toast('Bitte einen gültigen Kurs eingeben'); E.kurs = k; speichern(); toast('Kurs gespeichert'); } }, 'Speichern')))),
+          h('button', { class: 'btn', onclick: () => { const k = parseKurs(kursIn.value); if (!(k > 0)) return toast('Bitte einen gültigen Kurs eingeben'); E.kurs = k; speichern(); toast('Kurs gespeichert'); } }, 'Speichern')),
+        E.waehrungen.map(w => h('div', { class: 'vorlage', style: 'margin-top:8px' },
+          h('div', null, h('div', null, waehrungName(w.code)), h('div', { class: 'kat' }, `1 € = ${kursFmt.format(w.kurs)} ${w.code}`)),
+          h('button', { class: 'klein-btn', onclick: () => waehrungFormular(w) }, 'Ändern'),
+          h('button', { class: 'klein-btn', onclick: () => waehrungEntfernen(w) }, 'Entfernen'))),
+        h('div', { style: 'margin-top:12px' }, h('button', { class: 'btn zweit', onclick: () => waehrungFormular() }, '+ Währung hinzufügen')))),
     klapp('Fixkosten & regelmäßige Posten',
       h('div', { class: 'einst' },
         h('p', null, 'Diese Posten erscheinen jeden Monat unter „Noch offen“, bis du sie eingetragen hast. Ohne Betrag = Betrag jeden Monat neu (z. B. Strom).'),
         E.vorlagen.map(v => h('div', { class: 'vorlage' },
-          h('div', null, h('div', null, v.name), h('div', { class: 'kat' }, (v.typ === 'ein' ? 'Einnahme · ' : 'Ausgabe · ') + v.kategorie + (objektVon(v.objektId) ? ' · ' + objektName(v.objektId) : '') + ' · ' + (v.betrag ? (v.waehrung === 'RSD' ? rsd(v.betrag) : eur(v.betrag)) : 'Betrag variabel'))),
+          h('div', null, h('div', null, v.name), h('div', { class: 'kat' }, (v.typ === 'ein' ? 'Einnahme · ' : 'Ausgabe · ') + v.kategorie + (objektVon(v.objektId) ? ' · ' + objektName(v.objektId) : '') + ' · ' + (v.betrag ? geld(v.betrag, v.waehrung) : 'Betrag variabel'))),
           h('button', { class: 'klein-btn', onclick: () => vorlageFormular(v) }, 'Ändern'),
           h('button', { class: 'klein-btn', onclick: () => { if (confirm(`„${v.name}“ entfernen? Bereits eingetragene Beträge bleiben.`)) { E.vorlagen = E.vorlagen.filter(x => x !== v); speichern(); zeichnen(); } } }, 'Entfernen'))),
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn zweit', onclick: () => vorlageFormular() }, '+ Posten hinzufügen')))),
@@ -633,7 +695,7 @@ function einstellungenAnsicht() {
         h('p', null, 'Gleichbleibende Beträge wie Netflix oder Versicherungen. Sie werden automatisch eingetragen. Neu anlegen: beim Eintragen „Wiederholen“ wählen.'),
         S.daten.serien.length ? S.daten.serien.map(se => h('div', { class: 'vorlage' },
           h('div', null, h('div', null, se.beschreibung || se.kategorie),
-            h('div', { class: 'kat' }, `${se.typ === 'ein' ? 'Einnahme' : 'Ausgabe'}${objektVon(se.objektId) ? ' · ' + objektName(se.objektId) : ''} · ${se.waehrung === 'RSD' ? rsd(se.betrag) : eur(se.betrag)} · ${INTERVALLE[se.intervall]} · seit ${se.start.split('-').reverse().join('.')}` + (se.ende ? ` · beendet ${se.ende.split('-').reverse().join('.')}` : ''))),
+            h('div', { class: 'kat' }, `${se.typ === 'ein' ? 'Einnahme' : 'Ausgabe'}${objektVon(se.objektId) ? ' · ' + objektName(se.objektId) : ''} · ${geld(se.betrag, se.waehrung)} · ${INTERVALLE[se.intervall]} · seit ${se.start.split('-').reverse().join('.')}` + (se.ende ? ` · beendet ${se.ende.split('-').reverse().join('.')}` : ''))),
           !se.ende ? h('button', { class: 'klein-btn', onclick: () => serieFormular(se) }, 'Ändern') : h('span'),
           !se.ende
             ? h('button', { class: 'klein-btn', onclick: async () => { if (confirm(`„${se.beschreibung}“ beenden? Ab heute wird nichts mehr eingetragen, bisherige Einträge bleiben.`)) { se.ende = heute(); await speichern(); zeichnen(); } } }, 'Beenden')
@@ -677,7 +739,7 @@ function csvExport() {
   const zahl = n => String(n).replace('.', ',');
   const zeilen = [['Datum', 'Art', 'Beschreibung', 'Kategorie', 'Betrag', 'Währung', 'Kurs', 'Betrag in EUR', 'Beleg', ...(objekte().length ? ['Objekt'] : [])]];
   [...S.daten.eintraege].sort((a, b) => a.datum.localeCompare(b.datum)).forEach(e =>
-    zeilen.push([e.datum.split('-').reverse().join('.'), e.typ === 'ein' ? 'Einnahme' : 'Ausgabe', e.beschreibung, e.kategorie, zahl(e.betrag), e.waehrung, e.waehrung === 'RSD' ? zahl(e.kurs) : '', zahl(inEur(e)), e.beleg ? e.beleg.name : '',
+    zeilen.push([e.datum.split('-').reverse().join('.'), e.typ === 'ein' ? 'Einnahme' : 'Ausgabe', e.beschreibung, e.kategorie, zahl(e.betrag), e.waehrung, fremd(e.waehrung) ? zahl(e.kurs) : '', zahl(inEur(e)), e.beleg ? e.beleg.name : '',
       ...(objekte().length ? [objektName(e.objektId)] : [])]));
   herunterladen(new Blob(['﻿' + zeilen.map(z => z.map(zelle).join(';')).join('\r\n')], { type: 'text/csv' }), `finanzbuch-${heute()}.csv`);
 }
@@ -746,17 +808,18 @@ function formular(eintrag, opt = {}) {
     const opts = [...liste]; if (aktuell && !opts.includes(aktuell) && eintrag && eintrag.typ === typ) opts.push(aktuell);
     katSel.replaceChildren(...opts.map(k => h('option', { value: k, selected: k === aktuell }, k)));
   };
+  // Bestehender Eintrag behält seinen Kurs, solange die Währung gleich bleibt
+  const kursFuer = () => eintrag && eintrag.waehrung === waehrung && eintrag.kurs ? eintrag.kurs : kursVon(waehrung);
   const umrechnen = () => {
     const b = parseBetrag(betragIn.value);
-    const kurs = eintrag && eintrag.waehrung === 'RSD' ? eintrag.kurs : E.kurs;
-    umrechnung.textContent = waehrung === 'RSD' && b > 0 ? `= ${eur(b / kurs)} (Kurs 1 € = ${zahlFmt.format(kurs)} RSD)` : '';
+    const kurs = kursFuer();
+    umrechnung.textContent = fremd(waehrung) && b > 0 ? `= ${eur(b / kurs)} (Kurs 1 € = ${kursFmt.format(kurs)} ${waehrung})` : '';
   };
   const setTyp = t => { typ = t; Object.entries(typBtns).forEach(([k, b]) => b.classList.toggle('aktiv', k === t)); katFuellen(); };
   const setW = w => { waehrung = w; Object.entries(wBtns).forEach(([k, b]) => b.classList.toggle('aktiv', k === w)); umrechnen(); };
   typBtns.aus = h('button', { type: 'button', onclick: () => setTyp('aus') }, 'Ausgabe');
   typBtns.ein = h('button', { type: 'button', onclick: () => setTyp('ein') }, 'Einnahme');
-  wBtns.EUR = h('button', { type: 'button', onclick: () => setW('EUR') }, '€');
-  wBtns.RSD = h('button', { type: 'button', onclick: () => setW('RSD') }, 'RSD');
+  codesMit(waehrung).forEach(k => { wBtns[k] = h('button', { type: 'button', onclick: () => setW(k) }, waehrungKurz(k)); });
   betragIn.addEventListener('input', umrechnen);
 
   // Beleg
@@ -789,10 +852,10 @@ function formular(eintrag, opt = {}) {
     speichernBtn.disabled = true; speichernBtn.textContent = 'Speichert …';
     try {
       const ziel = eintrag || { id: uid(), erstellt: Date.now() };
-      const alterKurs = eintrag && eintrag.waehrung === 'RSD' ? eintrag.kurs : null;
+      const kurs = kursFuer();
       // Serien-Eintrag auf anderes Datum verschoben: alten Termin nicht neu erzeugen
       if (serie && eintrag.datum !== datumIn.value) (serie.ausgelassen = serie.ausgelassen || []).push(eintrag.datum);
-      Object.assign(ziel, { datum: datumIn.value, typ, beschreibung: beschrIn.value.trim(), kategorie: katSel.value, betrag: rund2(betrag), waehrung, kurs: waehrung === 'RSD' ? (alterKurs || E.kurs) : 1 });
+      Object.assign(ziel, { datum: datumIn.value, typ, beschreibung: beschrIn.value.trim(), kategorie: katSel.value, betrag: rund2(betrag), waehrung, kurs });
       if (v) ziel.vorlageId = v.id;
       objektSetzen(ziel, objSel);
       const intervall = Number(wiederholSel.value);
@@ -823,7 +886,7 @@ function formular(eintrag, opt = {}) {
     objektFeld(objSel),
     h('div', { class: 'feld' }, h('label', null, 'Beschreibung'), beschrIn),
     h('div', { class: 'feld' }, h('label', null, 'Betrag'),
-      h('div', { class: 'betrag-feld' }, betragIn, h('div', { class: 'umschalter' }, wBtns.EUR, wBtns.RSD)), umrechnung),
+      h('div', { class: 'betrag-feld' + (Object.keys(wBtns).length > 2 ? ' viele' : '') }, betragIn, h('div', { class: 'umschalter' }, Object.values(wBtns))), umrechnung),
     wiederholFeld,
     h('div', { class: 'feld' }, h('label', null, 'Beleg'), belegBox, dateiIn),
     h('div', { class: 'fenster-fuss' },
@@ -848,7 +911,7 @@ function serieFormular(se) {
   const beschr = h('input', { type: 'text', value: se.beschreibung });
   const kat = h('select', null, (se.typ === 'ein' ? E.katEin : E.katAus).concat((se.typ === 'ein' ? E.katEin : E.katAus).includes(se.kategorie) ? [] : [se.kategorie]).map(k => h('option', { value: k, selected: k === se.kategorie }, k)));
   const betrag = h('input', { type: 'text', inputmode: 'decimal', value: zahlFmt.format(se.betrag) });
-  const waehr = h('select', null, h('option', { value: 'EUR', selected: se.waehrung === 'EUR' }, '€'), h('option', { value: 'RSD', selected: se.waehrung === 'RSD' }, 'RSD'));
+  const waehr = waehrungSelect(se.waehrung);
   const intervall = h('select', null, Object.entries(INTERVALLE).map(([k, t]) => h('option', { value: k, selected: Number(k) === se.intervall }, t[0].toUpperCase() + t.slice(1))));
   const objSel = objektSelect(se.objektId);
   const zu = fenster([h('h2', null, 'Wiederkehrende Buchung'),
@@ -875,7 +938,7 @@ function vorlageFormular(v) {
   const name = h('input', { type: 'text', value: v ? v.name : '', placeholder: 'z. B. Strom, Miete, Haupteinnahme' });
   const kat = h('select');
   const betrag = h('input', { type: 'text', inputmode: 'decimal', value: v && v.betrag ? zahlFmt.format(v.betrag) : '', placeholder: 'leer = jeden Monat neu' });
-  const waehr = h('select', null, h('option', { value: 'EUR', selected: v && v.waehrung === 'EUR' }, '€'), h('option', { value: 'RSD', selected: !v || v.waehrung === 'RSD' }, 'RSD'));
+  const waehr = waehrungSelect(v ? v.waehrung : 'RSD');
   const tb = {};
   const setTyp = t => { typ = t; Object.entries(tb).forEach(([k, b]) => b.classList.toggle('aktiv', k === t)); const l = t === 'ein' ? E.katEin : E.katAus; kat.replaceChildren(...l.map(k => h('option', { value: k, selected: v && v.kategorie === k }, k))); };
   tb.aus = h('button', { type: 'button', onclick: () => setTyp('aus') }, 'Ausgabe');
@@ -901,11 +964,12 @@ function vorlageFormular(v) {
       h('div', { class: 'fenster-fuss' }, h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), h('button', { class: 'btn', type: 'submit' }, 'Speichern'))))]);
 }
 
-const APP_VERSION = '12 (27.12.2026)';
+const APP_VERSION = '13 (27.12.2026)';
 
 // Neuigkeiten: neueste oben. Bei jeder sichtbaren Änderung hier einen Eintrag ergänzen.
 const NEUIGKEITEN = [
   { datum: '2026-12-27', punkte: [
+    'Ab sofort kannst du weitere Währungen selbst anlegen, z. B. Franken oder Dollar: Einstellungen › Währungen & Kurse. Euro und Dinar sind immer dabei.',
     'Einnahmen und Ausgaben für mehrere Objekte trennen, z. B. Wohnung und Haus.',
     'Anlegen unter Einstellungen › Objekte. Danach siehst du in Monat, Jahr und Statistik alle Objekte auf einen Blick.',
     'Wer keine Objekte braucht: Es ändert sich nichts.',
@@ -925,8 +989,9 @@ const NEUIGKEITEN = [
 // Nach einem Update einmal kurz zeigen, was neu ist
 function neuigkeitHinweis() {
   const n = NEUIGKEITEN[0], schluessel = 'finanzbuch-neu-gesehen';
-  if (localStorage.getItem(schluessel) === n.datum) return;
-  localStorage.setItem(schluessel, n.datum);
+  const stand = n.datum + '#' + n.punkte.length; // auch bei zwei Updates am selben Tag zeigen
+  if (localStorage.getItem(schluessel) === stand) return;
+  localStorage.setItem(schluessel, stand);
   toast('Neu: ' + n.punkte[0] + ' Mehr unter Einstellungen › Was ist neu?', 7000);
 }
 
@@ -1021,7 +1086,7 @@ function garantienAnsicht() {
   suche.addEventListener('input', () => { S.garantieSuche = suche.value; const pos = suche.selectionStart; zeichnen(); const neu = document.querySelector('.garantie-suche input'); neu.focus(); neu.setSelectionRange(pos, pos); });
   const karte = ({ g, ende, tage }) => h('div', { class: 'garantie' + (tage < 0 ? ' vorbei' : tage <= 60 ? ' bald' : ''), role: 'button', tabindex: 0, onclick: () => garantieFormular(g), onkeydown: ev => { if (ev.key === 'Enter') garantieFormular(g); } },
     h('div', { class: 'garantie-kopf' },
-      h('div', { class: 'text' }, h('div', { class: 'beschr' }, g.name), h('div', { class: 'kat' }, [g.haendler, 'gekauft ' + deDatum(g.kaufdatum), g.preis ? (g.waehrung === 'RSD' ? rsd(g.preis) : eur(g.preis)) : null].filter(Boolean).join(' · '))),
+      h('div', { class: 'text' }, h('div', { class: 'beschr' }, g.name), h('div', { class: 'kat' }, [g.haendler, 'gekauft ' + deDatum(g.kaufdatum), g.preis ? geld(g.preis, g.waehrung) : null].filter(Boolean).join(' · '))),
       h('div', { class: 'garantie-status' }, h('span', { class: 'pille' }, restText(tage)), h('div', { class: 'kat' }, 'bis ' + deDatum(ende)))),
     (g.belege || []).length ? h('div', { class: 'garantie-belege' }, g.belege.map((b, i) =>
       h('button', { class: 'klein-btn', title: b.name, onclick: ev => { ev.stopPropagation(); belegZeigen(b); } }, '📎 ' + (b.titel || (g.belege.length > 1 ? 'Beleg ' + (i + 1) : 'Beleg ansehen'))))) : h('div', { class: 'kat', style: 'margin-top:6px;color:var(--rot)' }, 'Noch kein Beleg hinterlegt'));
@@ -1060,7 +1125,7 @@ function garantieFormular(g) {
   });
   bisIn.addEventListener('change', endeZeigen);
   const preis = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'optional', value: g && g.preis ? zahlFmt.format(g.preis) : '' });
-  const waehr = h('select', null, h('option', { value: 'EUR', selected: !g || g.waehrung !== 'RSD' }, '€'), h('option', { value: 'RSD', selected: g && g.waehrung === 'RSD' }, 'RSD'));
+  const waehr = waehrungSelect(g && g.waehrung ? g.waehrung : 'EUR');
   const serien = h('input', { type: 'text', value: g ? g.seriennummer || '' : '', placeholder: 'optional, steht meist hinten auf dem Gerät', maxlength: 80 });
   const notiz = h('input', { type: 'text', value: g ? g.notiz || '' : '', placeholder: 'optional, z. B. Garantiekarte liegt im Ordner', maxlength: 200 });
 
@@ -1116,7 +1181,7 @@ function garantieFormular(g) {
       entfernt.forEach(b => belegWegwerfen(b));
       if (neu && alsAusgabe.checked) {
         S.daten.eintraege.push({ id: uid(), erstellt: Date.now(), datum: ziel.kaufdatum, typ: 'aus', beschreibung: ziel.name + (ziel.haendler ? ' (' + ziel.haendler + ')' : ''),
-          kategorie: ausgabeKat.value, betrag: ziel.preis, waehrung: ziel.waehrung, kurs: ziel.waehrung === 'RSD' ? E.kurs : 1, beleg: belege[0] || undefined, garantieId: ziel.id, ...(ausgabeObj && ausgabeObj.value ? { objektId: ausgabeObj.value } : {}) });
+          kategorie: ausgabeKat.value, betrag: ziel.preis, waehrung: ziel.waehrung, kurs: kursVon(ziel.waehrung), beleg: belege[0] || undefined, garantieId: ziel.id, ...(ausgabeObj && ausgabeObj.value ? { objektId: ausgabeObj.value } : {}) });
       }
       await speichern();
       zu(); zeichnen(); toast(neu ? 'Garantie gespeichert' : 'Geändert');

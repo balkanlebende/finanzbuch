@@ -192,6 +192,8 @@ input:focus, select:focus { outline: 2px solid var(--bronze); outline-offset: 0;
 .formular .zwei { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .formular input, .formular select { width: 100%; }
 .betrag-feld { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; }
+.betrag-feld.viele { grid-template-columns: 1fr; }
+.betrag-feld.viele .umschalter { justify-self: start; flex-wrap: wrap; border-radius: 22px; }
 .umrechnung { font-size: 13px; color: var(--leise); min-height: 18px; }
 .beleg-box { border: 1px dashed var(--bronze); border-radius: 12px; padding: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .beleg-box .name { font-size: 13px; color: var(--leise); flex: 1; min-width: 120px; overflow-wrap: anywhere; }
