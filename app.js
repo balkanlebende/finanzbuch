@@ -243,6 +243,7 @@ const S = {
   speicher: null, daten: null, ansicht: 'monat',
   jahr: jetzt.getFullYear(), monat: jetzt.getMonth(),
   stat: { zeitraum: String(jetzt.getFullYear()), von: '', bis: '', typ: 'aus', kategorie: null },
+  objekt: null, // gewähltes Objekt (id, 'allgemein' oder null = alles)
   speicherStatus: 'ok'
 };
 const belegCache = new Map();
@@ -304,7 +305,77 @@ function migrieren(d) {
   d.serien = d.serien || [];
   d.garantien = d.garantien || [];
   d.unterlagen = d.unterlagen || [];
+  d.einstellungen.objekte = d.einstellungen.objekte || [];
   return d;
+}
+
+/* ================= Objekte (z. B. Wohnung und Haus) =================
+   Freiwillig: Ohne angelegte Objekte ist davon in der App nichts zu sehen.
+   Einträge ohne objektId = „Allgemein“. */
+const objekte = () => S.daten.einstellungen.objekte;
+const objektVon = id => objekte().find(o => o.id === id) || null;
+const objektName = id => { const o = objektVon(id); return o ? o.name : 'Allgemein'; };
+// Passt ein Eintrag zum gewählten Filter?
+function passtZuObjekt(e, wahl) {
+  if (!wahl) return true;
+  return wahl === 'allgemein' ? !objektVon(e.objektId) : e.objektId === wahl;
+}
+// Auswahlfeld für Formulare; null, wenn keine Objekte angelegt sind
+function objektSelect(aktuell) {
+  if (!objekte().length) return null;
+  return h('select', null, h('option', { value: '' }, 'Allgemein'),
+    objekte().map(o => h('option', { value: o.id, selected: o.id === aktuell }, o.name)));
+}
+function objektFeld(sel) { return sel ? h('div', { class: 'feld' }, h('label', null, 'Objekt'), sel) : null; }
+function objektSetzen(ziel, sel) { if (!sel) return; if (sel.value) ziel.objektId = sel.value; else delete ziel.objektId; }
+// Filter über Monat, Jahr und Statistik
+function objektFilter() {
+  if (!objekte().length) return null;
+  const wahl = S.objekt || '';
+  return h('div', { class: 'objekt-filter' },
+    h('select', { 'aria-label': 'Objekt', onchange: ev => { S.objekt = ev.target.value || null; S.stat.kategorie = null; zeichnen(); } },
+      h('option', { value: '' }, 'Alles zusammen'),
+      objekte().map(o => h('option', { value: o.id, selected: wahl === o.id }, o.name)),
+      h('option', { value: 'allgemein', selected: wahl === 'allgemein' }, 'Allgemein (ohne Objekt)')));
+}
+// Einnahmen, Ausgaben und Rest je Objekt (Monat, Jahr, Statistik).
+function objektUebersicht(alle, zeitText) {
+  if (!objekte().length || S.objekt) return null;
+  const zeile = (name, liste, wahl) => {
+    const ein = summe(liste, 'ein'), aus = summe(liste, 'aus'), rest = rund2(ein - aus);
+    return h('button', { class: 'objekt-zeile', onclick: () => { S.objekt = wahl; S.stat.kategorie = null; zeichnen(); window.scrollTo(0, 0); } },
+      h('span', { class: 'name' }, name),
+      h('span', { class: 'rest' + (rest < 0 ? ' minus' : '') }, eur(rest)),
+      h('span', { class: 'kat' }, `Ein ${eur(ein)} · Aus ${eur(aus)}`));
+  };
+  const reihen = objekte().map(o => zeile(o.name, alle.filter(e => e.objektId === o.id), o.id));
+  const ohne = alle.filter(e => passtZuObjekt(e, 'allgemein'));
+  if (ohne.length) reihen.push(zeile('Allgemein', ohne, 'allgemein'));
+  return h('section', { class: 'abschnitt' },
+    h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Nach Objekt'), h('span', { class: 'hinweis' }, zeitText + ' · was übrig bleibt')), reihen);
+}
+function objektFormular(o) {
+  const name = h('input', { type: 'text', value: o ? o.name : '', placeholder: 'z. B. Wohnung Köln, Haus Serbien', maxlength: 60 });
+  const zu = fenster([h('h2', null, o ? 'Objekt ändern' : 'Neues Objekt'),
+    h('form', { class: 'formular', onsubmit: ev => {
+      ev.preventDefault();
+      const n = name.value.trim();
+      if (!n) return toast('Bitte einen Namen eingeben');
+      if (objekte().some(x => x !== o && x.name.toLowerCase() === n.toLowerCase())) return toast('Diesen Namen gibt es schon');
+      if (o) o.name = n; else objekte().push({ id: uid(), name: n });
+      speichern(); zu(); zeichnen();
+    } },
+      h('div', { class: 'feld' }, h('label', null, 'Name'), name),
+      h('div', { class: 'fenster-fuss' }, h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), h('button', { class: 'btn', type: 'submit' }, 'Speichern'))))]);
+  setTimeout(() => name.focus(), 50);
+}
+function objektEntfernen(o) {
+  const n = S.daten.eintraege.filter(e => e.objektId === o.id).length;
+  if (!confirm(`Objekt „${o.name}“ entfernen?` + (n ? ` ${n} Einträge bleiben erhalten, stehen danach aber unter „Allgemein“. Das lässt sich nicht rückgängig machen.` : ''))) return;
+  [...S.daten.eintraege, ...S.daten.serien, ...S.daten.einstellungen.vorlagen].forEach(x => { if (x.objektId === o.id) delete x.objektId; });
+  S.daten.einstellungen.objekte = objekte().filter(x => x !== o);
+  if (S.objekt === o.id) S.objekt = null;
+  speichern(); zeichnen();
 }
 
 /* ================= Wiederkehrende Buchungen ================= */
@@ -327,7 +398,7 @@ function serienAusfuehren() {
       if ((se.ausgelassen || []).includes(datum)) continue;
       if (S.daten.eintraege.some(e => e.serieId === se.id && e.datum === datum)) continue;
       S.daten.eintraege.push({ id: uid(), erstellt: Date.now(), datum, typ: se.typ, beschreibung: se.beschreibung, kategorie: se.kategorie,
-        betrag: se.betrag, waehrung: se.waehrung, kurs: se.waehrung === 'RSD' ? S.daten.einstellungen.kurs : 1, serieId: se.id });
+        betrag: se.betrag, waehrung: se.waehrung, kurs: se.waehrung === 'RSD' ? S.daten.einstellungen.kurs : 1, serieId: se.id, ...(se.objektId ? { objektId: se.objektId } : {}) });
       neu++;
     }
   }
@@ -365,7 +436,7 @@ function statusZeigen() {
 }
 
 /* ================= Summen ================= */
-function eintraegeIm(praefix) { return S.daten.eintraege.filter(e => e.datum.startsWith(praefix)); }
+function eintraegeIm(praefix) { return S.daten.eintraege.filter(e => e.datum.startsWith(praefix) && passtZuObjekt(e, S.objekt)); }
 function summe(liste, typ) { return rund2(liste.filter(e => e.typ === typ).reduce((s, e) => s + inEur(e), 0)); }
 function summenKarten(liste) {
   const ein = summe(liste, 'ein'), aus = summe(liste, 'aus'), rest = rund2(ein - aus);
@@ -380,13 +451,15 @@ function monatAnsicht() {
   const key = monatsKey(S.jahr, S.monat);
   const liste = eintraegeIm(key).sort((a, b) => a.datum.localeCompare(b.datum) || (a.erstellt || 0) - (b.erstellt || 0));
   const wechsel = d => { let m = S.monat + d, j = S.jahr; if (m < 0) { m = 11; j--; } if (m > 11) { m = 0; j++; } S.monat = m; S.jahr = j; zeichnen(); };
-  const offen = S.daten.einstellungen.vorlagen.filter(v => !liste.some(e => e.vorlageId === v.id));
+  const offen = S.daten.einstellungen.vorlagen.filter(v => passtZuObjekt(v, S.objekt) && !S.daten.eintraege.some(e => e.vorlageId === v.id && e.datum.startsWith(key)));
   return h('div', null,
     h('div', { class: 'nav' },
       h('button', { class: 'rund', onclick: () => wechsel(-1), 'aria-label': 'Vormonat' }, '‹'),
       h('h2', null, `${MONATE[S.monat]} ${S.jahr}`),
       h('button', { class: 'rund', onclick: () => wechsel(1), 'aria-label': 'Nächster Monat' }, '›')),
+    objektFilter(),
     summenKarten(liste),
+    objektUebersicht(liste, `${MONATE[S.monat]} ${S.jahr}`),
     listeAbschnitt('Einnahmen', liste.filter(e => e.typ === 'ein'), 'ein'),
     offen.length ? offenAbschnitt(offen, key) : null,
     listeAbschnitt('Ausgaben', liste.filter(e => e.typ === 'aus'), 'aus'));
@@ -402,7 +475,7 @@ function eintragZeile(e, mitJahr) {
   const [j, m, t] = e.datum.split('-');
   return h('div', { class: 'zeile ' + e.typ, role: 'button', tabindex: 0, onclick: () => formular(e), onkeydown: ev => { if (ev.key === 'Enter') formular(e); } },
     h('span', { class: 'datum' }, mitJahr ? `${t}.${m}.${j.slice(2)}` : `${t}.${m}.`),
-    h('span', { class: 'text' }, h('div', { class: 'beschr' }, e.beschreibung || '–'), h('div', { class: 'kat' }, e.kategorie + (e.serieId ? ' · ↻ ' + serienText(e.serieId) : ''))),
+    h('span', { class: 'text' }, h('div', { class: 'beschr' }, e.beschreibung || '–'), h('div', { class: 'kat' }, e.kategorie + (objektVon(e.objektId) ? ' · ' + objektName(e.objektId) : '') + (e.serieId ? ' · ↻ ' + serienText(e.serieId) : ''))),
     e.beleg ? h('button', { class: 'beleg-btn', title: 'Beleg ansehen', 'aria-label': 'Beleg ansehen', onclick: ev => { ev.stopPropagation(); belegZeigen(e.beleg); } }, '📎') : h('span'),
     h('span', { class: 'betrag' }, (e.typ === 'aus' ? '− ' : '+ ') + eur(inEur(e)), e.waehrung === 'RSD' ? h('span', { class: 'orig' }, rsd(e.betrag)) : null));
 }
@@ -412,7 +485,7 @@ function offenAbschnitt(offen, key) {
     h('div', { class: 'abschnitt-kopf' }, h('h3', null, 'Noch offen'), h('span', { class: 'hinweis' }, 'Fixkosten & regelmäßige Posten')),
     offen.map(v => h('div', { class: 'zeile' },
       h('span', { class: 'datum' }, '–'),
-      h('span', { class: 'text' }, h('div', { class: 'beschr' }, v.name), h('div', { class: 'kat' }, v.kategorie + (v.betrag ? ' · ' + (v.waehrung === 'RSD' ? rsd(v.betrag) : eur(v.betrag)) : ' · Betrag jeden Monat neu'))),
+      h('span', { class: 'text' }, h('div', { class: 'beschr' }, v.name), h('div', { class: 'kat' }, v.kategorie + (objektVon(v.objektId) ? ' · ' + objektName(v.objektId) : '') + (v.betrag ? ' · ' + (v.waehrung === 'RSD' ? rsd(v.betrag) : eur(v.betrag)) : ' · Betrag jeden Monat neu'))),
       h('button', { class: 'klein-btn', onclick: () => formular(null, { vorlage: v, monatKey: key }) }, 'Eintragen'))));
 }
 
@@ -425,7 +498,9 @@ function jahrAnsicht() {
       h('button', { class: 'rund', onclick: () => { S.jahr--; zeichnen(); }, 'aria-label': 'Vorjahr' }, '‹'),
       h('h2', null, String(S.jahr)),
       h('button', { class: 'rund', onclick: () => { S.jahr++; zeichnen(); }, 'aria-label': 'Nächstes Jahr' }, '›')),
+    objektFilter(),
     summenKarten(alle),
+    objektUebersicht(alle, String(S.jahr)),
     h('div', { class: 'jahr-raster' }, MONATE.map((name, m) => {
       const l = eintraegeIm(monatsKey(S.jahr, m)); const ein = summe(l, 'ein'), aus = summe(l, 'aus'), rest = rund2(ein - aus);
       const istJetzt = S.jahr === jetzt.getFullYear() && m === jetzt.getMonth();
@@ -458,10 +533,11 @@ function statistikAnsicht() {
   const jahre = [...new Set([jetzt.getFullYear(), ...S.daten.eintraege.map(e => +e.datum.slice(0, 4))])].sort((a, b) => b - a);
   const [von, bis] = zeitraumGrenzen();
   const monate = monateZwischen(von, bis);
-  const liste = S.daten.eintraege.filter(e => e.typ === st.typ && e.datum.slice(0, 7) >= von && e.datum.slice(0, 7) <= bis);
+  const pool = S.daten.eintraege.filter(e => passtZuObjekt(e, S.objekt));
+  const liste = pool.filter(e => e.typ === st.typ && e.datum.slice(0, 7) >= von && e.datum.slice(0, 7) <= bis);
   const gesamt = rund2(liste.reduce((s, e) => s + inEur(e), 0));
   // Durchschnitt nur über Monate, in denen überhaupt etwas eingetragen ist
-  const aktiveMonate = Math.max(1, monate.filter(mk => S.daten.eintraege.some(e => e.datum.startsWith(mk))).length);
+  const aktiveMonate = Math.max(1, monate.filter(mk => pool.some(e => e.datum.startsWith(mk))).length);
   const rerender = () => zeichnen();
 
   const filter = h('div', { class: 'filter' },
@@ -484,7 +560,7 @@ function statistikAnsicht() {
     const kl = liste.filter(e => e.kategorie === st.kategorie).sort((a, b) => a.datum.localeCompare(b.datum));
     const proMonat = monate.map(mk => rund2(kl.filter(e => e.datum.startsWith(mk)).reduce((s, e) => s + inEur(e), 0)));
     const max = Math.max(1, ...proMonat); const summeK = rund2(kl.reduce((s, e) => s + inEur(e), 0));
-    return h('div', null, filter,
+    return h('div', null, objektFilter(), filter,
       h('button', { class: 'zurueck', onclick: () => { st.kategorie = null; rerender(); } }, '‹ Alle Kategorien'),
       h('div', { class: 'summen' },
         h('div', { class: 'summe aus' }, h('div', { class: 'lbl' }, st.kategorie), h('div', { class: 'wert' }, eur(summeK))),
@@ -501,7 +577,7 @@ function statistikAnsicht() {
   liste.forEach(e => { proKat[e.kategorie] = (proKat[e.kategorie] || 0) + inEur(e); });
   const reihen = Object.entries(proKat).sort((a, b) => b[1] - a[1]);
   const max = reihen.length ? reihen[0][1] : 1;
-  return h('div', null, filter,
+  return h('div', null, objektFilter(), filter,
     h('div', { class: 'summen' },
       h('div', { class: 'summe ' + st.typ }, h('div', { class: 'lbl' }, st.typ === 'aus' ? 'Ausgaben gesamt' : 'Einnahmen gesamt'), h('div', { class: 'wert' }, eur(gesamt))),
       h('div', { class: 'summe' }, h('div', { class: 'lbl' }, 'Ø pro Monat'), h('div', { class: 'wert' }, eur(gesamt / aktiveMonate))),
@@ -513,7 +589,8 @@ function statistikAnsicht() {
           h('span', { class: 'name' }, k),
           h('span', { class: 'spur' }, h('div', { style: `width:${Math.max(1, Math.round(w / max * 100))}%` })),
           h('span', { class: 'wert' }, eur(w), h('small', null, Math.round(w / gesamt * 100) + ' %')))))
-        : h('div', { class: 'leer' }, 'Keine Einträge in diesem Zeitraum.')));
+        : h('div', { class: 'leer' }, 'Keine Einträge in diesem Zeitraum.')),
+    objektUebersicht(pool.filter(e => e.datum.slice(0, 7) >= von && e.datum.slice(0, 7) <= bis), zeitText));
 }
 
 /* ================= Einstellungen ================= */
@@ -547,7 +624,7 @@ function einstellungenAnsicht() {
       h('div', { class: 'einst' },
         h('p', null, 'Diese Posten erscheinen jeden Monat unter „Noch offen“, bis du sie eingetragen hast. Ohne Betrag = Betrag jeden Monat neu (z. B. Strom).'),
         E.vorlagen.map(v => h('div', { class: 'vorlage' },
-          h('div', null, h('div', null, v.name), h('div', { class: 'kat' }, (v.typ === 'ein' ? 'Einnahme · ' : 'Ausgabe · ') + v.kategorie + ' · ' + (v.betrag ? (v.waehrung === 'RSD' ? rsd(v.betrag) : eur(v.betrag)) : 'Betrag variabel'))),
+          h('div', null, h('div', null, v.name), h('div', { class: 'kat' }, (v.typ === 'ein' ? 'Einnahme · ' : 'Ausgabe · ') + v.kategorie + (objektVon(v.objektId) ? ' · ' + objektName(v.objektId) : '') + ' · ' + (v.betrag ? (v.waehrung === 'RSD' ? rsd(v.betrag) : eur(v.betrag)) : 'Betrag variabel'))),
           h('button', { class: 'klein-btn', onclick: () => vorlageFormular(v) }, 'Ändern'),
           h('button', { class: 'klein-btn', onclick: () => { if (confirm(`„${v.name}“ entfernen? Bereits eingetragene Beträge bleiben.`)) { E.vorlagen = E.vorlagen.filter(x => x !== v); speichern(); zeichnen(); } } }, 'Entfernen'))),
         h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn zweit', onclick: () => vorlageFormular() }, '+ Posten hinzufügen')))),
@@ -556,12 +633,20 @@ function einstellungenAnsicht() {
         h('p', null, 'Gleichbleibende Beträge wie Netflix oder Versicherungen. Sie werden automatisch eingetragen. Neu anlegen: beim Eintragen „Wiederholen“ wählen.'),
         S.daten.serien.length ? S.daten.serien.map(se => h('div', { class: 'vorlage' },
           h('div', null, h('div', null, se.beschreibung || se.kategorie),
-            h('div', { class: 'kat' }, `${se.typ === 'ein' ? 'Einnahme' : 'Ausgabe'} · ${se.waehrung === 'RSD' ? rsd(se.betrag) : eur(se.betrag)} · ${INTERVALLE[se.intervall]} · seit ${se.start.split('-').reverse().join('.')}` + (se.ende ? ` · beendet ${se.ende.split('-').reverse().join('.')}` : ''))),
+            h('div', { class: 'kat' }, `${se.typ === 'ein' ? 'Einnahme' : 'Ausgabe'}${objektVon(se.objektId) ? ' · ' + objektName(se.objektId) : ''} · ${se.waehrung === 'RSD' ? rsd(se.betrag) : eur(se.betrag)} · ${INTERVALLE[se.intervall]} · seit ${se.start.split('-').reverse().join('.')}` + (se.ende ? ` · beendet ${se.ende.split('-').reverse().join('.')}` : ''))),
           !se.ende ? h('button', { class: 'klein-btn', onclick: () => serieFormular(se) }, 'Ändern') : h('span'),
           !se.ende
             ? h('button', { class: 'klein-btn', onclick: async () => { if (confirm(`„${se.beschreibung}“ beenden? Ab heute wird nichts mehr eingetragen, bisherige Einträge bleiben.`)) { se.ende = heute(); await speichern(); zeichnen(); } } }, 'Beenden')
             : h('button', { class: 'klein-btn', onclick: async () => { if (confirm('Aus der Liste entfernen? Bisherige Einträge bleiben.')) { S.daten.serien = S.daten.serien.filter(x => x !== se); await speichern(); zeichnen(); } } }, 'Entfernen')))
           : h('p', { style: 'font-style:italic' }, 'Noch keine.'))),
+    klapp('Objekte (Wohnungen, Häuser …)',
+      h('div', { class: 'einst' },
+        h('p', null, 'Nur nötig, wenn du Einnahmen und Ausgaben für mehrere Wohnungen oder Häuser trennen möchtest. Beim Eintragen wählst du dann das Objekt aus. Tipp für Vermieter: Lege Apartments oder Zimmer unter Kategorien › Einnahmen an, dann siehst du in der Statistik, was jedes einbringt.'),
+        objekte().map(o => h('div', { class: 'vorlage' },
+          h('div', null, o.name),
+          h('button', { class: 'klein-btn', onclick: () => objektFormular(o) }, 'Ändern'),
+          h('button', { class: 'klein-btn', onclick: () => objektEntfernen(o) }, 'Entfernen'))),
+        h('div', { style: 'margin-top:10px' }, h('button', { class: 'btn zweit', onclick: () => objektFormular() }, '+ Objekt hinzufügen')))),
     klapp('Kategorien',
       h('div', { class: 'einst' }, katBlock('Ausgaben', 'katAus'), katBlock('Einnahmen', 'katEin'), katBlock('Unterlagen', 'katUnterlagen'))),
     klapp('Was ist neu?',
@@ -580,7 +665,7 @@ function einstellungenAnsicht() {
           S.speicher.name === 'demo'
             ? h('button', { class: 'btn gefahr', onclick: async () => { if (confirm('Alle Demo-Daten löschen und neu beginnen?')) { await DemoSpeicher.zuruecksetzen(); belegCache.clear(); S.daten = migrieren(await DemoSpeicher.laden()); await DemoSpeicher.speichern(S.daten); zeichnen(); toast('Demo zurückgesetzt'); } } }, 'Demo zurücksetzen')
             : null,
-          h('button', { class: 'btn', onclick: () => { if (S.speicher.name === 'drive') Google.abmelden(); localStorage.removeItem('finanzbuch-modus'); S.speicher = null; S.daten = null; belegCache.clear(); startBild(); } }, S.speicher.name === 'drive' ? 'Abmelden' : 'Demo beenden')),
+          h('button', { class: 'btn', onclick: () => { if (S.speicher.name === 'drive') Google.abmelden(); localStorage.removeItem('finanzbuch-modus'); S.speicher = null; S.daten = null; S.objekt = null; belegCache.clear(); startBild(); } }, S.speicher.name === 'drive' ? 'Abmelden' : 'Demo beenden')),
         h('p', { class: 'hinweis', style: 'opacity:.6;font-size:12px' }, 'App-Version ' + APP_VERSION))));
 }
 function herunterladen(blob, name) {
@@ -590,9 +675,10 @@ function herunterladen(blob, name) {
 function csvExport() {
   const zelle = v => { const s = String(v ?? ''); return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const zahl = n => String(n).replace('.', ',');
-  const zeilen = [['Datum', 'Art', 'Beschreibung', 'Kategorie', 'Betrag', 'Währung', 'Kurs', 'Betrag in EUR', 'Beleg']];
+  const zeilen = [['Datum', 'Art', 'Beschreibung', 'Kategorie', 'Betrag', 'Währung', 'Kurs', 'Betrag in EUR', 'Beleg', ...(objekte().length ? ['Objekt'] : [])]];
   [...S.daten.eintraege].sort((a, b) => a.datum.localeCompare(b.datum)).forEach(e =>
-    zeilen.push([e.datum.split('-').reverse().join('.'), e.typ === 'ein' ? 'Einnahme' : 'Ausgabe', e.beschreibung, e.kategorie, zahl(e.betrag), e.waehrung, e.waehrung === 'RSD' ? zahl(e.kurs) : '', zahl(inEur(e)), e.beleg ? e.beleg.name : '']));
+    zeilen.push([e.datum.split('-').reverse().join('.'), e.typ === 'ein' ? 'Einnahme' : 'Ausgabe', e.beschreibung, e.kategorie, zahl(e.betrag), e.waehrung, e.waehrung === 'RSD' ? zahl(e.kurs) : '', zahl(inEur(e)), e.beleg ? e.beleg.name : '',
+      ...(objekte().length ? [objektName(e.objektId)] : [])]));
   herunterladen(new Blob(['﻿' + zeilen.map(z => z.map(zelle).join(';')).join('\r\n')], { type: 'text/csv' }), `finanzbuch-${heute()}.csv`);
 }
 function jsonExport() { herunterladen(new Blob([JSON.stringify(S.daten, null, 2)], { type: 'application/json' }), `finanzbuch-sicherung-${heute()}.json`); }
@@ -649,6 +735,7 @@ function formular(eintrag, opt = {}) {
   const datumIn = h('input', { type: 'date', value: startDatum, required: true });
   const beschrIn = h('input', { type: 'text', value: eintrag ? eintrag.beschreibung : (v ? v.name : ''), placeholder: 'z. B. Lidl, Strom November …', maxlength: 120 });
   const katSel = h('select');
+  const objSel = objektSelect(eintrag ? eintrag.objektId : (v ? v.objektId : S.objekt));
   const betragIn = h('input', { type: 'text', inputmode: 'decimal', placeholder: '0,00', value: eintrag ? zahlFmt.format(eintrag.betrag) : (v && v.betrag ? zahlFmt.format(v.betrag) : '') });
   const umrechnung = h('div', { class: 'umrechnung' });
   const typBtns = {}; const wBtns = {};
@@ -707,9 +794,11 @@ function formular(eintrag, opt = {}) {
       if (serie && eintrag.datum !== datumIn.value) (serie.ausgelassen = serie.ausgelassen || []).push(eintrag.datum);
       Object.assign(ziel, { datum: datumIn.value, typ, beschreibung: beschrIn.value.trim(), kategorie: katSel.value, betrag: rund2(betrag), waehrung, kurs: waehrung === 'RSD' ? (alterKurs || E.kurs) : 1 });
       if (v) ziel.vorlageId = v.id;
+      objektSetzen(ziel, objSel);
       const intervall = Number(wiederholSel.value);
       if (!serie && intervall) {
         const se = { id: uid(), typ, beschreibung: ziel.beschreibung, kategorie: ziel.kategorie, betrag: ziel.betrag, waehrung, intervall, start: ziel.datum, ende: null, ausgelassen: [] };
+        objektSetzen(se, objSel);
         S.daten.serien.push(se); ziel.serieId = se.id;
       }
       if ((belegEntfernt || neueDatei) && beleg) { belegWegwerfen(beleg); belegCache.delete(beleg.id); delete ziel.beleg; }
@@ -731,6 +820,7 @@ function formular(eintrag, opt = {}) {
     h('div', { class: 'zwei' },
       h('div', { class: 'feld' }, h('label', null, 'Datum'), datumIn),
       h('div', { class: 'feld' }, h('label', null, 'Kategorie'), katSel)),
+    objektFeld(objSel),
     h('div', { class: 'feld' }, h('label', null, 'Beschreibung'), beschrIn),
     h('div', { class: 'feld' }, h('label', null, 'Betrag'),
       h('div', { class: 'betrag-feld' }, betragIn, h('div', { class: 'umschalter' }, wBtns.EUR, wBtns.RSD)), umrechnung),
@@ -760,15 +850,18 @@ function serieFormular(se) {
   const betrag = h('input', { type: 'text', inputmode: 'decimal', value: zahlFmt.format(se.betrag) });
   const waehr = h('select', null, h('option', { value: 'EUR', selected: se.waehrung === 'EUR' }, '€'), h('option', { value: 'RSD', selected: se.waehrung === 'RSD' }, 'RSD'));
   const intervall = h('select', null, Object.entries(INTERVALLE).map(([k, t]) => h('option', { value: k, selected: Number(k) === se.intervall }, t[0].toUpperCase() + t.slice(1))));
+  const objSel = objektSelect(se.objektId);
   const zu = fenster([h('h2', null, 'Wiederkehrende Buchung'),
     h('form', { class: 'formular', onsubmit: async ev => {
       ev.preventDefault();
       const b = parseBetrag(betrag.value); if (!(b > 0)) return toast('Bitte einen Betrag eingeben');
       Object.assign(se, { beschreibung: beschr.value.trim(), kategorie: kat.value, betrag: rund2(b), waehrung: waehr.value, intervall: Number(intervall.value) });
+      objektSetzen(se, objSel);
       await speichern(); zu(); zeichnen(); toast('Gilt ab dem nächsten fälligen Termin');
     } },
       h('div', { class: 'feld' }, h('label', null, 'Beschreibung'), beschr),
       h('div', { class: 'feld' }, h('label', null, 'Kategorie'), kat),
+      objektFeld(objSel),
       h('div', { class: 'feld' }, h('label', null, 'Betrag'), h('div', { class: 'betrag-feld' }, betrag, waehr)),
       h('div', { class: 'feld' }, h('label', null, 'Wiederholen'), intervall),
       h('p', { class: 'umrechnung' }, 'Gilt für alle künftigen Einträge. Bereits eingetragene Monate bleiben, wie sie sind.'),
@@ -788,26 +881,35 @@ function vorlageFormular(v) {
   tb.aus = h('button', { type: 'button', onclick: () => setTyp('aus') }, 'Ausgabe');
   tb.ein = h('button', { type: 'button', onclick: () => setTyp('ein') }, 'Einnahme');
   setTyp(typ);
+  const objSel = objektSelect(v ? v.objektId : null);
   const zu = fenster([h('h2', null, v ? 'Posten ändern' : 'Neuer regelmäßiger Posten'),
     h('form', { class: 'formular', onsubmit: ev => {
       ev.preventDefault();
       if (!name.value.trim()) return toast('Bitte einen Namen eingeben');
       const b = parseBetrag(betrag.value);
       const daten = { typ, name: name.value.trim(), kategorie: kat.value, betrag: b > 0 ? rund2(b) : null, waehrung: waehr.value };
-      if (v) Object.assign(v, daten); else E.vorlagen.push({ id: uid(), ...daten });
+      const ziel = v || { id: uid() };
+      Object.assign(ziel, daten); objektSetzen(ziel, objSel);
+      if (!v) E.vorlagen.push(ziel);
       speichern(); zu(); zeichnen();
     } },
       h('div', { class: 'umschalter', style: 'justify-self:start' }, tb.aus, tb.ein),
       h('div', { class: 'feld' }, h('label', null, 'Name'), name),
       h('div', { class: 'feld' }, h('label', null, 'Kategorie'), kat),
+      objektFeld(objSel),
       h('div', { class: 'feld' }, h('label', null, 'Fester Betrag (optional)'), h('div', { class: 'betrag-feld' }, betrag, waehr)),
       h('div', { class: 'fenster-fuss' }, h('div', { class: 'rechts' }, h('button', { type: 'button', class: 'btn zweit', onclick: () => zu() }, 'Abbrechen'), h('button', { class: 'btn', type: 'submit' }, 'Speichern'))))]);
 }
 
-const APP_VERSION = '11 (19.12.2026)';
+const APP_VERSION = '12 (27.12.2026)';
 
 // Neuigkeiten: neueste oben. Bei jeder sichtbaren Änderung hier einen Eintrag ergänzen.
 const NEUIGKEITEN = [
+  { datum: '2026-12-27', punkte: [
+    'Einnahmen und Ausgaben für mehrere Objekte trennen, z. B. Wohnung und Haus.',
+    'Anlegen unter Einstellungen › Objekte. Danach siehst du in Monat, Jahr und Statistik alle Objekte auf einen Blick.',
+    'Wer keine Objekte braucht: Es ändert sich nichts.',
+    'Dinar-Beträge stehen jetzt größer und in Kobaltblau unter dem Euro-Betrag.'] },
   { datum: '2026-12-19', punkte: [
     'PDF-Belege werden jetzt auch am Handy angezeigt.',
     'Updates kommen sofort an. Die App-Version steht unten in den Einstellungen.',
@@ -965,9 +1067,10 @@ function garantieFormular(g) {
   // Als Ausgabe eintragen (nur beim Anlegen)
   const alsAusgabe = h('input', { type: 'checkbox', id: 'als-ausgabe' });
   const ausgabeKat = h('select', null, E.katAus.map(k => h('option', { value: k, selected: k === 'Haushalt' }, k)));
+  const ausgabeObj = objektSelect(null);
   const ausgabeBox = neu ? h('div', { class: 'feld' },
     h('label', { class: 'check', for: 'als-ausgabe' }, alsAusgabe, ' Auch als Ausgabe ins Finanzbuch eintragen'),
-    h('div', { class: 'versteckt', id: 'ausgabe-kat' }, ausgabeKat)) : null;
+    h('div', { class: 'versteckt', id: 'ausgabe-kat' }, ausgabeKat, ausgabeObj)) : null;
   alsAusgabe.addEventListener('change', () => ausgabeBox.querySelector('#ausgabe-kat').classList.toggle('versteckt', !alsAusgabe.checked));
 
   // Belege (mehrere)
@@ -1013,7 +1116,7 @@ function garantieFormular(g) {
       entfernt.forEach(b => belegWegwerfen(b));
       if (neu && alsAusgabe.checked) {
         S.daten.eintraege.push({ id: uid(), erstellt: Date.now(), datum: ziel.kaufdatum, typ: 'aus', beschreibung: ziel.name + (ziel.haendler ? ' (' + ziel.haendler + ')' : ''),
-          kategorie: ausgabeKat.value, betrag: ziel.preis, waehrung: ziel.waehrung, kurs: ziel.waehrung === 'RSD' ? E.kurs : 1, beleg: belege[0] || undefined, garantieId: ziel.id });
+          kategorie: ausgabeKat.value, betrag: ziel.preis, waehrung: ziel.waehrung, kurs: ziel.waehrung === 'RSD' ? E.kurs : 1, beleg: belege[0] || undefined, garantieId: ziel.id, ...(ausgabeObj && ausgabeObj.value ? { objektId: ausgabeObj.value } : {}) });
       }
       await speichern();
       zu(); zeichnen(); toast(neu ? 'Garantie gespeichert' : 'Geändert');

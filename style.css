@@ -9,6 +9,7 @@
   --leise: #7A6B5D;
   --rost: #9A5338;
   --rot: #B3261E;
+  --kobalt: #0047AB;
   --waldgruen: #3E5B3C;
   --salbei-dunkel: #5F6147;
   --radius: 14px;
@@ -86,7 +87,7 @@ main { max-width: 980px; margin: 0 auto; padding: 16px 14px 110px; }
 .zeile .beschr { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .zeile .kat { font-size: 12px; color: var(--leise); }
 .zeile .betrag { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
-.zeile .betrag .orig { display: block; font-size: 11px; font-weight: 400; color: var(--leise); }
+.zeile .betrag .orig { display: block; font-size: 13px; font-weight: 600; color: var(--kobalt); }
 .zeile.ein .betrag { color: var(--salbei-dunkel); }
 .beleg-btn {
   width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--linie); background: var(--papier);
@@ -296,3 +297,14 @@ input:focus, select:focus { outline: 2px solid var(--bronze); outline-offset: 0;
 .klapp > summary h3::before { content: '▸ '; display: inline-block; width: 1em; transition: transform .2s; }
 .klapp[open] > summary h3::before { content: '▾ '; }
 .klapp:not([open]) > summary { border-bottom: 0; padding-bottom: 12px; }
+
+/* ---------- Objekte ---------- */
+.objekt-filter { display: flex; justify-content: center; margin: -4px 0 16px; }
+.objekt-filter select { width: 100%; max-width: 340px; font-weight: 500; }
+.objekt-zeile { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid #EFE6D8; padding: 10px 14px; }
+.objekt-zeile:hover { background: #F4ECDF; }
+.objekt-zeile .name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.objekt-zeile .rest { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.objekt-zeile .rest.minus { color: var(--rot); }
+.objekt-zeile .kat { grid-column: 1 / -1; font-size: 12px; color: var(--leise); }
+#ausgabe-kat { display: grid; gap: 8px; }
